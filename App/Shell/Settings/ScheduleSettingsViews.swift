@@ -43,18 +43,25 @@ struct ScheduleAppearanceSettingsView: View {
 }
 
 struct DetailFieldsSettingsView: View {
-    enum Kind { case course, exam }
+    enum Kind {
+        case course, exam
+
+        var title: String { self == .course ? "课程详情显示" : "考试详情显示" }
+        var defaults: [DetailFieldSetting] {
+            self == .course ? SchedulePreferences.courseFieldDefaults : SchedulePreferences.examFieldDefaults
+        }
+        var keyPath: WritableKeyPath<SchedulePreferences, [DetailFieldSetting]> {
+            self == .course ? \.courseDetail : \.examDetail
+        }
+    }
+
     let kind: Kind
     @Environment(SchedulePreferencesStore.self) private var preferences
 
-    private var title: String { kind == .course ? "课程详情显示" : "考试详情显示" }
-    private var defaults: [DetailFieldSetting] {
-        kind == .course ? SchedulePreferences.courseFieldDefaults : SchedulePreferences.examFieldDefaults
-    }
     private var fields: Binding<[DetailFieldSetting]> {
         Binding(
-            get: { kind == .course ? preferences.value.courseDetail : preferences.value.examDetail },
-            set: { if kind == .course { preferences.value.courseDetail = $0 } else { preferences.value.examDetail = $0 } }
+            get: { preferences.value[keyPath: kind.keyPath] },
+            set: { preferences.value[keyPath: kind.keyPath] = $0 }
         )
     }
 
@@ -73,10 +80,10 @@ struct DetailFieldsSettingsView: View {
                 Text("关闭的项目不会显示；点“编辑”可以拖动调整顺序；点名称可以改成自己习惯的叫法。内容为空的项目自动隐藏。")
             }
             Section {
-                Button("恢复默认", role: .destructive) { fields.wrappedValue = defaults }
+                Button("恢复默认", role: .destructive) { fields.wrappedValue = kind.defaults }
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
     }

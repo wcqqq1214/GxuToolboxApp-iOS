@@ -1,9 +1,25 @@
+import ExamUI
+import FeatureAccount
 import FeatureCampus
+import FeatureCourse
+import FeatureMisc
 import Foundation
-import SwiftUI
 import GxuAuth
 import GxuNetworking
 import GxuStorage
+import ScheduleUI
+import SwiftUI
+
+enum FeatureRegistry {
+    static let migrations: [FeatureMigrations] = [
+        AccountFeature.migrations,
+        ScheduleFeature.migrations,
+        CampusFeature.migrations,
+        ExamFeature.migrations,
+        CourseFeature.migrations,
+        MiscFeature.migrations,
+    ]
+}
 
 @MainActor
 enum AppComposition {
@@ -14,16 +30,19 @@ enum AppComposition {
         return AppDatabase.fileURL
     }
 
+    private static func infoString(_ key: String) -> String? {
+        Bundle.main.object(forInfoDictionaryKey: key) as? String
+    }
+
     private static var campusCredentials: KeychainCredentialStore {
-        let shared = Bundle.main.object(forInfoDictionaryKey: "GxuKeychainAccessGroup") as? String
-        let campus = Bundle.main.object(forInfoDictionaryKey: "GxuCampusKeychainAccessGroup") as? String
-        let accessGroup: String?
-        if shared == "", campus == "" {
-            accessGroup = nil
+        let shared = infoString("GxuKeychainAccessGroup")
+        let campus = infoString("GxuCampusKeychainAccessGroup")
+        let accessGroup: String? = if shared == "", campus == "" {
+            nil
         } else if let campus, !campus.isEmpty, campus != shared {
-            accessGroup = campus
+            campus
         } else {
-            accessGroup = "invalid.campus-network-access-group"
+            "invalid.campus-network-access-group"
         }
         return KeychainCredentialStore(service: "com.gxutool.ios.campus-network.credentials", accessGroup: accessGroup)
     }
@@ -43,8 +62,8 @@ enum AppComposition {
         #endif
         let migratedKey = "gxu.campusCredentialsMigrated.v1"
         guard !UserDefaults.standard.bool(forKey: migratedKey) else { return }
-        let legacyGroup = Bundle.main.object(forInfoDictionaryKey: "GxuKeychainAccessGroup") as? String
-        let legacyCampus = KeychainCredentialStore(accessGroup: legacyGroup.flatMap { $0.isEmpty ? nil : $0 })
+        let legacyGroup = infoString("GxuKeychainAccessGroup").flatMap { $0.isEmpty ? nil : $0 }
+        let legacyCampus = KeychainCredentialStore(accessGroup: legacyGroup)
         let campus = campusCredentials
         if let legacy = legacyCampus.load(.campusNetwork), campus.load(.campusNetwork) == nil {
             try? campus.save(legacy, for: .campusNetwork)
@@ -70,15 +89,16 @@ enum AppComposition {
         let attendance = AttendanceSession(transport: plain, tokens: KeychainTokenStore())
         let backend = BackendClient(
             session: session, renewer: SessionRenewers(jw: jw, attendance: attendance),
-            tokenProvider: { system in system == .attendance ? attendance.token : nil }
+            tokenProvider: { $0 == .attendance ? attendance.token : nil }
         )
-        let accounts = AccountCenter(credentials: credentials, jw: jw, attendance: attendance, unified: UnifiedAuthSession(credentials: credentials),
+        let accounts = AccountCenter(
+            credentials: credentials, jw: jw, attendance: attendance, unified: UnifiedAuthSession(credentials: credentials),
             oa: OASession(credentials: credentials, tokens: KeychainTokenStore(system: .oa)),
             wjxt: WjxtSession(credentials: credentials)
         )
         let shared = UserDefaultsSharedStore()
-        let tracker = AnalyticsTracker(backend: backend, shared: shared)
         #if !DEBUG
+        let tracker = AnalyticsTracker(backend: backend, shared: shared)
         accounts.onLogin = { system in
             guard system == .jw else { return }
             Task { await tracker.track("login_jw_success", feature: "login") }

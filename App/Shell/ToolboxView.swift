@@ -5,11 +5,11 @@ struct ToolboxView: View {
     let onSelectTab: (AppTab) -> Void
     @State private var query = ""
     @State private var path = NavigationPath()
+
     #if DEBUG
     private static var debugItem: ToolboxItem? {
-        let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-GxuOpen"), i + 1 < args.count else { return nil }
-        return ToolboxCatalog.items.first { $0.id == args[i + 1] && $0.isAvailable }
+        guard let id = DebugLaunch.value(for: "-GxuOpen") else { return nil }
+        return ToolboxCatalog.items.first { $0.id == id && $0.isAvailable }
     }
     #endif
 
@@ -20,7 +20,7 @@ struct ToolboxView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: GxuDesign.Spacing.xl, pinnedViews: []) {
+                LazyVStack(alignment: .leading, spacing: GxuDesign.Spacing.xl) {
                     ForEach(ToolboxItem.Section.allCases) { section in
                         let items = filtered.filter { $0.section == section }
                         if !items.isEmpty {
@@ -64,11 +64,9 @@ private struct ToolboxCell: View {
     var body: some View {
         switch item.action {
         case .push:
-            NavigationLink(value: item.id) { cell }
-                .buttonStyle(.plain)
+            NavigationLink(value: item.id) { cell }.buttonStyle(.plain)
         case .tab(let tab):
-            Button { onSelectTab(tab) } label: { cell }
-                .buttonStyle(.plain)
+            Button { onSelectTab(tab) } label: { cell }.buttonStyle(.plain)
         case nil:
             cell
                 .accessibilityElement(children: .combine)
@@ -77,7 +75,8 @@ private struct ToolboxCell: View {
     }
 
     private var cell: some View {
-        HStack(spacing: GxuDesign.Spacing.m) {
+        let shape = RoundedRectangle(cornerRadius: GxuDesign.Radius.card, style: .continuous)
+        return HStack(spacing: GxuDesign.Spacing.m) {
             Image(systemName: item.systemImage)
                 .accessibilityHidden(true)
                 .font(.title3)
@@ -98,11 +97,8 @@ private struct ToolboxCell: View {
         .padding(.vertical, GxuDesign.Spacing.m)
         .padding(.horizontal, GxuDesign.Layout.cardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(.secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: GxuDesign.Radius.card, style: .continuous)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: shape)
         .opacity(item.isAvailable ? 1 : 0.7)
-        .contentShape(RoundedRectangle(cornerRadius: GxuDesign.Radius.card, style: .continuous))
+        .contentShape(shape)
     }
 }

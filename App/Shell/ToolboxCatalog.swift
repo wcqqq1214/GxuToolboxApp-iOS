@@ -43,25 +43,32 @@ enum ToolboxCatalog {
         ToolboxItem(id: id, title: title, systemImage: systemImage, section: section, action: action)
     }
 
+    private static func push<V: View>(
+        _ id: String, _ title: String, _ systemImage: String, _ section: ToolboxItem.Section,
+        _ destination: @MainActor @escaping () -> V
+    ) -> ToolboxItem {
+        item(id, title, systemImage, section, .push { AnyView(destination()) })
+    }
+
     static let items: [ToolboxItem] = [
         item("schedule", "个人课表", "calendar", .info, .tab(.schedule)),
-        item("classSchedule", "班级课表", "person.3", .info, .push { AnyView(CampusFeature.makeClassScheduleView { AnyView(JwScheduleExportView(classSchedule: true)) }) }),
-        item("exportSchedule", "导出课表", "square.and.arrow.up", .info, .push { AnyView(ScheduleExportView()) }),
-        item("examInfo", "考试考场", "building.2", .info, .push { AnyView(ExamInfoView()) }),
-        item("examScore", "考试成绩", "chart.bar.doc.horizontal", .info, .push { AnyView(ScoreWithPendingView()) }),
-        item("attendance", "考勤信息", "person.badge.clock", .info, .push { AnyView(AttendanceView()) }),
-        item("electiveStrategy", "校选课查漏", "checklist", .info, .push { AnyView(ElectiveStrategyView()) }),
-        item("teacherInfo", "教师查询", "person.text.rectangle", .info, .push { AnyView(TeacherSearchView()) }),
-        item("emptyClassroom", "空闲教室", "calendar.badge.clock", .info, .push { AnyView(CampusFeature.makeEmptyClassroomView()) }),
-        item("campusNetwork", "校园网用量", "wifi", .info, .push { AnyView(AppComposition.makeCampusNetworkView()) }),
-        item("phyExp", "物理实验课", "atom", .practice, .push { AnyView(CampusFeature.makePhyExpView()) }),
-        item("engTraining", "金工实训", "wrench.and.screwdriver", .practice, .push { AnyView(CampusFeature.makeEngTrainingView()) }),
-        item("timeShift", "调休信息", "calendar.badge.exclamationmark", .notice, .push { AnyView(TimeShiftView()) }),
-        item("holiday", "节假日", "sun.max", .notice, .push { AnyView(HolidayView()) }),
-        item("oaFiles", "学校文件", "doc.text", .notice, .push { AnyView(AccountFeature.makeOAFilesView()) }),
+        push("classSchedule", "班级课表", "person.3", .info) { CampusFeature.makeClassScheduleView { AnyView(JwScheduleExportView(classSchedule: true)) } },
+        push("exportSchedule", "导出课表", "square.and.arrow.up", .info) { ScheduleExportView() },
+        push("examInfo", "考试考场", "building.2", .info) { ExamInfoView() },
+        push("examScore", "考试成绩", "chart.bar.doc.horizontal", .info) { ScoreWithPendingView() },
+        push("attendance", "考勤信息", "person.badge.clock", .info) { AttendanceView() },
+        push("electiveStrategy", "校选课查漏", "checklist", .info) { ElectiveStrategyView() },
+        push("teacherInfo", "教师查询", "person.text.rectangle", .info) { TeacherSearchView() },
+        push("emptyClassroom", "空闲教室", "calendar.badge.clock", .info) { CampusFeature.makeEmptyClassroomView() },
+        push("campusNetwork", "校园网用量", "wifi", .info) { AppComposition.makeCampusNetworkView() },
+        push("phyExp", "物理实验课", "atom", .practice) { CampusFeature.makePhyExpView() },
+        push("engTraining", "金工实训", "wrench.and.screwdriver", .practice) { CampusFeature.makeEngTrainingView() },
+        push("timeShift", "调休信息", "calendar.badge.exclamationmark", .notice) { TimeShiftView() },
+        push("holiday", "节假日", "sun.max", .notice) { HolidayView() },
+        push("oaFiles", "学校文件", "doc.text", .notice) { AccountFeature.makeOAFilesView() },
         item("evaluation", "期末学生评价", "text.badge.checkmark", .evaluation),
-        item("campusMap", "地图导航", "map", .other, .push { AnyView(CampusFeature.makeMapNavigationView()) }),
-        item("fullSchedule", "全校实时课表", "building.columns", .other, .push { AnyView(CampusFeature.makeFullScheduleView()) }),
-        item("floorPlan", "教学楼平面图", "building.2.crop.circle", .other, .push { AnyView(CampusFeature.makeTeachBuildingMapView()) }),
+        push("campusMap", "地图导航", "map", .other) { CampusFeature.makeMapNavigationView() },
+        push("fullSchedule", "全校实时课表", "building.columns", .other) { CampusFeature.makeFullScheduleView() },
+        push("floorPlan", "教学楼平面图", "building.2.crop.circle", .other) { CampusFeature.makeTeachBuildingMapView() },
     ]
 }

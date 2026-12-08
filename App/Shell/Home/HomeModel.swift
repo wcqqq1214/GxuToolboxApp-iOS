@@ -12,10 +12,7 @@ import ScheduleKit
 @MainActor @Observable
 final class HomeModel {
     enum Phase: Equatable {
-        case needsLogin
-        case loading
-        case ready
-        case unavailable(String)
+        case needsLogin, loading, ready, unavailable(String)
     }
 
     private struct CacheScope: Equatable {
@@ -33,6 +30,10 @@ final class HomeModel {
             self.studentId = studentId
             username = accounts.unifiedUsername
             day = Calendar.current.startOfDay(for: .now)
+        }
+
+        func differsInIdentity(from other: Self) -> Bool {
+            database != other.database || session != other.session || studentId != other.studentId || username != other.username
         }
     }
 
@@ -70,17 +71,14 @@ final class HomeModel {
         Array(upcomingExams.lazy.filter { ($0.endsAt ?? .distantPast) > now }.prefix(3))
     }
 
-    func hasNextEvent(now: Date = .now) -> Bool {
-        nextEvent(now: now) != nil
-    }
+    func hasNextEvent(now: Date = .now) -> Bool { nextEvent(now: now) != nil }
 
     func nextEvent(now: Date = .now) -> HomeEvent? {
         HomeEvent.pick(snapshot: snapshot, campus: campus, exams: exams(at: now), now: now)
     }
 
     func nextEvent(plan: TodayPlan?, now: Date = .now) -> HomeEvent? {
-        let calendar = snapshot?.termCalendar.calendar ?? .current
-        return HomeEvent.pick(plan: plan, campus: campus, exams: exams(at: now), now: now, calendar: calendar)
+        HomeEvent.pick(plan: plan, campus: campus, exams: exams(at: now), now: now, calendar: snapshot?.termCalendar.calendar ?? .current)
     }
 
     func observeCache(services: AppServices) async {
@@ -100,28 +98,33 @@ final class HomeModel {
         await synchronizeCache(state, services: services, force: true)
     }
 
+    private func resetContent(to newPhase: Phase) {
+        snapshot = nil
+        campus = .empty
+        upcomingExams = []
+        colors = [:]
+        phase = newPhase
+        eventRevision &+= 1
+    }
+
+    private func isCurrent(_ state: CacheState, services: AppServices) -> Bool {
+        cache === state && CacheScope(services: services) == state.scope
+    }
+
+    private func isActive(_ state: CacheState, services: AppServices) -> Bool {
+        !Task.isCancelled && isCurrent(state, services: services)
+    }
+
     private func cacheState(services: AppServices) -> CacheState? {
         guard let scope = CacheScope(services: services) else {
             cache = nil
-            snapshot = nil
-            campus = .empty
-            upcomingExams = []
-            colors = [:]
             isRefreshing = false
-            phase = .needsLogin
-            eventRevision &+= 1
+            resetContent(to: .needsLogin)
             return nil
         }
         if let cache, cache.scope == scope { return cache }
-        if let previous = cache?.scope,
-           previous.database != scope.database || previous.session != scope.session ||
-           previous.studentId != scope.studentId || previous.username != scope.username {
-            snapshot = nil
-            campus = .empty
-            upcomingExams = []
-            colors = [:]
-            phase = .loading
-            eventRevision &+= 1
+        if let previous = cache?.scope, previous.differsInIdentity(from: scope) {
+            resetContent(to: .loading)
         }
         isRefreshing = false
         let state = CacheState(scope: scope, database: services.database)
@@ -133,7 +136,7 @@ final class HomeModel {
         var force = force
         while !Task.isCancelled {
             let revision = await state.observation.currentRevision()
-            guard !Task.isCancelled, cache === state, CacheScope(services: services) == state.scope else { return }
+            guard isActive(state, services: services) else { return }
             if let reading = state.reading {
                 await reading.value
             } else {
@@ -153,20 +156,14 @@ final class HomeModel {
 
     private func readCache(_ state: CacheState, services: AppServices) async {
         let studentId = state.scope.studentId
-        let username = state.scope.username
         let database = services.database
         let repository = ScheduleRepository(backend: services.backend, database: database)
         async let examsTask = (try? await ExamRepository(database: database).allExams(studentId: studentId)) ?? []
-        let overrides = await PhyExpOverrides.cached(database: database, unifiedUsername: username)
+        let overrides = await PhyExpOverrides.cached(database: database, unifiedUsername: state.scope.username)
         let cached = await repository.cachedSnapshot(studentId: studentId, overrides: overrides)
-        let calendar: CampusCalendar
-        if let cached {
-            calendar = cached.campus
-        } else {
-            calendar = await CampusCalendarRepository(database: database).current()
-        }
+        let calendar = if let cached { cached.campus } else { await CampusCalendarRepository(database: database).current() }
         let exams = await examsTask
-        guard cache === state, CacheScope(services: services) == state.scope else { return }
+        guard isCurrent(state, services: services) else { return }
         campus = calendar
         if let cached {
             if snapshot?.schedule.theoryList != cached.schedule.theoryList {
@@ -186,10 +183,9 @@ final class HomeModel {
         let sessionID = state.scope.session
         let throttleKey = sessionID.uuidString
         let force = minimumInterval <= 0
-        phase = snapshot == nil ? .loading : phase
+        if snapshot == nil { phase = .loading }
         await synchronizeCache(state, services: services)
-        guard !Task.isCancelled, cache === state, CacheScope(services: services) == state.scope,
-              !state.refreshing else { return }
+        guard isActive(state, services: services), !state.refreshing else { return }
         guard throttle.recordRefreshStartIfDue(for: throttleKey, minimumInterval: minimumInterval) else {
             if snapshot == nil, !isRefreshing { phase = .unavailable("暂时没有本学期的课表数据") }
             return
@@ -209,9 +205,7 @@ final class HomeModel {
             let startDays = try await refreshCoordinator.refreshStartDays(services: services, studentId: studentId, force: force)
             if let current = TermResolver.current(in: startDays, now: .now), current.academicTerm.isBackendQueryable {
                 let term = current.academicTerm
-                let isFresh = snapshot.map {
-                    $0.term == term && Date.now.timeIntervalSince($0.updatedAt) <= minimumInterval
-                } ?? false
+                let isFresh = snapshot.map { $0.term == term && Date.now.timeIntervalSince($0.updatedAt) <= minimumInterval } ?? false
                 if force || !isFresh {
                     try await refreshCoordinator.refreshSchedule(services: services, studentId: studentId, term: term, force: force)
                 }
@@ -224,12 +218,12 @@ final class HomeModel {
             }
         } catch {
             if error.isCancellation { throttle.forget(throttleKey); return }
-            failure = (error as? GxuError) ?? .network(error.localizedDescription)
+            failure = error.gxuError
         }
         _ = await campusRefresh.value
-        guard !Task.isCancelled, cache === state, CacheScope(services: services) == state.scope else { return }
+        guard isActive(state, services: services) else { return }
         await synchronizeCache(state, services: services)
-        guard !Task.isCancelled, cache === state, CacheScope(services: services) == state.scope else { return }
+        guard isActive(state, services: services) else { return }
         if snapshot != nil {
             await WidgetBridge.refresh(services: services)
         } else {

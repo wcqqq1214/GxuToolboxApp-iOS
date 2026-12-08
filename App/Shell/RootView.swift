@@ -5,14 +5,52 @@ import FeatureAccount
 import FeatureCampus
 import FeatureMisc
 import GxuAuth
-import GxuFoundation
 import GxuDesign
+import GxuFoundation
 import GxuStorage
 import ScheduleKit
 import ScheduleUI
 import SwiftUI
 
+enum AppTab: String, Hashable {
+    case home, schedule, toolbox, settings
+
+    var showsNextEventAccessory: Bool { self == .schedule }
+
+    var title: String {
+        switch self {
+        case .home: "今天"
+        case .schedule: "课表"
+        case .toolbox: "工具箱"
+        case .settings: "设置"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .home: "sun.horizon"
+        case .schedule: "calendar"
+        case .toolbox: "square.grid.2x2"
+        case .settings: "gearshape"
+        }
+    }
+}
+
 struct RootView: View {
+    private struct AccountKey: Hashable {
+        var studentId: String?
+        var state: AuthState?
+        var sessionID: UUID
+    }
+
+    private struct HomeCacheKey: Hashable {
+        var account: AccountKey
+        var unifiedUsername: String?
+        var day: Date
+    }
+
+    static let mapPlan: ScheduleMapPlanProvider = { MapNavigation.plan(text: $0.text, keyword: $0.mapKeyword) }
+
     @State private var theme = GxuTheme()
     @State private var selection: AppTab = Self.initialTab
     @State private var home: HomeModel
@@ -34,17 +72,10 @@ struct RootView: View {
 
     private static var initialTab: AppTab {
         #if DEBUG
-        let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "-GxuTab"), i + 1 < args.count {
-            switch args[i + 1] {
-            case "toolbox": return .toolbox
-            case "settings": return .settings
-            case "schedule": return .schedule
-            default: break
-            }
-        }
+        DebugLaunch.value(for: "-GxuTab").flatMap(AppTab.init(rawValue:)) ?? .home
+        #else
+        .home
         #endif
-        return .home
     }
 
     var body: some View {
@@ -53,12 +84,13 @@ struct RootView: View {
                 HomeView(model: home, onRequestLogin: { selection = .settings }).gxuAccessoryInset()
             }
             Tab(AppTab.schedule.title, systemImage: AppTab.schedule.systemImage, value: AppTab.schedule) {
-                ScheduleRootView(onRequestLogin: { selection = .settings }, layers: layersProvider,
-                                 exportDestination: { AnyView(ScheduleExportView()) },
-                                 refreshCoordinator: scheduleRefresh,
-                                 onCustomActivitiesChanged: { services in
-                    await WidgetBridge.refresh(services: services)
-                }) { studentId, term in
+                ScheduleRootView(
+                    onRequestLogin: { selection = .settings },
+                    layers: layersProvider,
+                    exportDestination: { AnyView(ScheduleExportView()) },
+                    refreshCoordinator: scheduleRefresh,
+                    onCustomActivitiesChanged: { await WidgetBridge.refresh(services: $0) }
+                ) { studentId, term in
                     let services = resolvedServices
                     guard services.accounts.studentId == studentId, (1...2).contains(term.term) else { return }
                     await AttendanceRecordCache.refresh(services: services, year: term.year, term: term.term)
@@ -87,21 +119,17 @@ struct RootView: View {
         }
         .onChange(of: selection) { updateAccessoryAndDay() }
         .onChange(of: home.eventRevision) { updateAccessoryAndDay() }
-        .task(id: accountKey) {
-            await home.load(services: resolvedServices)
-        }
-        .task(id: HomeCacheKey(account: accountKey, unifiedUsername: resolvedServices.accounts.unifiedUsername,
-                               day: currentDay)) {
+        .task(id: accountKey) { await home.load(services: resolvedServices) }
+        .task(id: HomeCacheKey(account: accountKey, unifiedUsername: resolvedServices.accounts.unifiedUsername, day: currentDay)) {
             await home.observeCache(services: resolvedServices)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                updateAccessoryAndDay()
-                Task { await home.load(services: resolvedServices) }
-            }
+            guard phase == .active else { return }
+            updateAccessoryAndDay()
+            Task { await home.load(services: resolvedServices) }
         }
         #if DEBUG
-        .environment(\.services, DemoMode.isEnabled ? DemoMode.services : services)
+        .environment(\.services, resolvedServices)
         #endif
     }
 
@@ -112,12 +140,6 @@ struct RootView: View {
         let next = selection.showsNextEventAccessory && home.hasNextEvent(now: now)
         if next != hasNextEvent { hasNextEvent = next }
     }
-}
-
-extension RootView {
-    static let mapPlan: ScheduleMapPlanProvider = { target in
-        MapNavigation.plan(text: target.text, keyword: target.mapKeyword)
-    }
 
     private var layersProvider: ScheduleExtraLayersProvider {
         let services = resolvedServices
@@ -126,25 +148,22 @@ extension RootView {
             async let examsTask = ((try? await ExamRepository(database: services.database).exams(studentId: studentId, term: term)) ?? [])
             async let overridesTask = PhyExpOverrides.cached(database: services.database, unifiedUsername: unifiedUsername)
             let (rawExams, overrides) = await (examsTask, overridesTask)
-            let exams = rawExams.map { ExamItem($0) }.compactMap { item -> GridExam? in
-                guard let start = item.date, let end = Self.examEnd(item.exam.time, start: start) else { return nil }
-                return GridExam(id: item.id, title: item.exam.course, location: item.exam.classroom, seat: item.exam.seatText, kind: item.exam.type, start: start, end: end, term: term)
+            let exams = rawExams.compactMap { raw -> GridExam? in
+                let item = ExamItem(raw)
+                guard let start = item.date, let end = Self.examEnd(raw.time, start: start) else { return nil }
+                return GridExam(id: item.id, title: raw.course, location: raw.classroom, seat: raw.seatText, kind: raw.type, start: start, end: end, term: term)
             }
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-GxuDemo") { return ScheduleExtraLayers(exams: exams, overrides: overrides, attendance: DemoMode.attendanceMarks()) }
+            if DebugLaunch.flag("-GxuDemo") { return ScheduleExtraLayers(exams: exams, overrides: overrides, attendance: DemoMode.attendanceMarks()) }
             #endif
-            let attendanceContext = await MainActor.run {
-                (matched: services.accounts.studentId == studentId, userId: services.accounts.attendance?.loginInfo?.userId)
-            }
-            let attendance: [AttendanceMark]
-            if attendanceContext.matched, let userId = attendanceContext.userId {
-                attendance = AttendanceRecordCache.cached(
+            let attendance: [AttendanceMark] = if let userId = await MainActor.run(body: {
+                services.accounts.studentId == studentId ? services.accounts.attendance?.loginInfo?.userId : nil
+            }) {
+                AttendanceRecordCache.cached(
                     store: services.shared, studentId: studentId, year: term.year, term: term.term, attendanceUserId: userId
-                ).map {
-                    AttendanceMark(date: $0.date, periodRange: $0.periodRange, statusCode: $0.statusCode)
-                }
+                ).map { AttendanceMark(date: $0.date, periodRange: $0.periodRange, statusCode: $0.statusCode) }
             } else {
-                attendance = []
+                []
             }
             return ScheduleExtraLayers(exams: exams, overrides: overrides, attendance: attendance)
         }
@@ -162,18 +181,6 @@ extension RootView {
         return UserDefaultsSharedStore()
     }
 
-    private struct AccountKey: Hashable {
-        var studentId: String?
-        var state: AuthState?
-        var sessionID: UUID
-    }
-
-    private struct HomeCacheKey: Hashable {
-        var account: AccountKey
-        var unifiedUsername: String?
-        var day: Date
-    }
-
     private var accountKey: AccountKey {
         let accounts = resolvedServices.accounts
         return AccountKey(studentId: accounts.studentId, state: accounts.states[.jw], sessionID: accounts.jwSessionID)
@@ -189,4 +196,3 @@ extension RootView {
 }
 
 #Preview { RootView() }
-

@@ -24,19 +24,84 @@ enum HomeEvent: Equatable {
         }
     }
 
+    var title: String {
+        switch self {
+        case .course(let item, _): item.displayName
+        case .exam(let item, _): item.exam.course
+        case .holiday(let holiday): holiday.displayTitle
+        }
+    }
+
+    var accessoryTitle: String {
+        switch self {
+        case .course(let item, _): item.displayName
+        case .exam(let item, _): "考试 · \(item.exam.course)"
+        case .holiday(let holiday): holiday.isOngoing ? holiday.displayTitle : "下个假期 · \(holiday.title)"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .course: isOngoing ? "book.fill" : "book"
+        case .exam: "pencil.and.list.clipboard"
+        case .holiday: "sun.max"
+        }
+    }
+
+    var caption: String? {
+        switch self {
+        case .course(_, true): "正在上课"
+        case .course: nil
+        case .exam(_, true): "考试进行中"
+        case .exam: "考试"
+        case .holiday: isOngoing ? "正在放假" : "假期"
+        }
+    }
+
+    func trailingText(now: Date, ongoingExamText: String = "") -> String {
+        switch self {
+        case .course(let item, true): RelativeTime.remaining(until: item.endsAt, now: now)
+        case .exam(_, true): ongoingExamText
+        case .holiday(let holiday): holiday.isOngoing ? "" : holiday.dayText(now: now, calendar: .current)
+        case .course, .exam: RelativeTime.untilStart(startsAt, now: now)
+        }
+    }
+
+    func detail(trailing: String, includeExtras: Bool) -> String? {
+        switch self {
+        case .course(let item, _):
+            let time = RelativeTime.showsClock(in: trailing) ? "" : item.timeRangeText
+            return includeExtras
+                ? Self.dotJoined(item.sectionText, time, item.course.locationText, item.course.teacher)
+                : Self.dotJoined(time, item.course.locationText)
+        case .exam(let item, _):
+            return includeExtras
+                ? Self.dotJoined(item.exam.classroom, item.exam.seatText, item.exam.type)
+                : Self.dotJoined(item.exam.classroom, item.exam.seatText)
+        case .holiday:
+            return nil
+        }
+    }
+
+    static func dotJoined(_ parts: String...) -> String {
+        parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     static func pick(snapshot: ScheduleSnapshot?, campus: CampusCalendar? = nil, exams: [ExamItem], now: Date, calendar: Calendar = .current) -> HomeEvent? {
-        let calendar = snapshot?.termCalendar.calendar ?? calendar
-        let resolvedCampus = campus ?? snapshot?.campus ?? .empty
-        let plan = snapshot?.todayPlan(now: now)
-        return pick(plan: plan, campus: resolvedCampus, exams: exams, now: now, calendar: calendar)
+        pick(
+            plan: snapshot?.todayPlan(now: now),
+            campus: campus ?? snapshot?.campus ?? .empty,
+            exams: exams,
+            now: now,
+            calendar: snapshot?.termCalendar.calendar ?? calendar
+        )
     }
 
     static func pick(plan: TodayPlan?, campus: CampusCalendar, exams: [ExamItem], now: Date, calendar: Calendar = .current) -> HomeEvent? {
         let holiday = NextHoliday.next(holidays: campus.holidays, calendar: calendar, now: now)
         #if DEBUG
-        let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "-GxuPickEvent"), i + 1 < args.count {
-            switch args[i + 1] {
+        if let picked = DebugLaunch.value(for: "-GxuPickEvent") {
+            switch picked {
             case "holiday": return holiday.map(HomeEvent.holiday)
             case "exam": return exams.first { ($0.date ?? .distantPast) > now }.map { .exam($0, isOngoing: false) }
             default: return pick(plan: plan, exams: [], now: now, calendar: calendar)
@@ -47,21 +112,21 @@ enum HomeEvent: Equatable {
     }
 
     static func pick(plan: TodayPlan?, exams: [ExamItem], holiday: NextHoliday? = nil, now: Date, calendar: Calendar = .current) -> HomeEvent? {
-        let ongoingExam = exams.first { exam in
+        if let ongoingExam = exams.first(where: { exam in
             guard let start = exam.date, let end = exam.endsAt else { return false }
             return start <= now && now < end
+        }) {
+            return .exam(ongoingExam, isOngoing: true)
         }
-        if let ongoingExam { return .exam(ongoingExam, isOngoing: true) }
         if let current = plan?.current { return .course(current, isOngoing: true) }
 
         let course = plan?.next.map { HomeEvent.course($0, isOngoing: false) }
         let exam = exams.first { ($0.date ?? .distantPast) > now }.map { HomeEvent.exam($0, isOngoing: false) }
-        let base: HomeEvent?
-        switch (course, exam) {
-        case let (course?, exam?): base = exam.startsAt < course.startsAt ? exam : course
-        case let (course?, nil): base = course
-        case let (nil, exam?): base = exam.startsAt.timeIntervalSince(now) < 24 * 3600 ? exam : nil
-        case (nil, nil): base = nil
+        let base: HomeEvent? = switch (course, exam) {
+        case let (course?, exam?): exam.startsAt < course.startsAt ? exam : course
+        case let (course?, nil): course
+        case let (nil, exam?): exam.startsAt.timeIntervalSince(now) < 24 * 3600 ? exam : nil
+        case (nil, nil): nil
         }
         guard let holiday else { return base }
         if holiday.isOngoing { return .holiday(holiday) }
@@ -73,6 +138,8 @@ enum HomeEvent: Equatable {
 }
 
 enum RelativeTime {
+    static let zhLocale = Locale(identifier: "zh_CN")
+
     static func untilStart(_ start: Date, now: Date, calendar: Calendar = .current) -> String {
         let minutes = max(Int(start.timeIntervalSince(now) / 60), 0)
         if calendar.isDate(start, inSameDayAs: now) {
@@ -84,7 +151,7 @@ enum RelativeTime {
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)), calendar.isDate(start, inSameDayAs: tomorrow) {
             return "明天 \(time)"
         }
-        return start.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN"))) + " " + time
+        return start.formatted(.dateTime.month().day().locale(zhLocale)) + " " + time
     }
 
     static func showsClock(in text: String) -> Bool { text.contains(":") }

@@ -11,8 +11,8 @@ import Synchronization
 @MainActor
 enum DemoMode {
     nonisolated static func attendanceMarks(now: Date = .now) -> [AttendanceMark] { DemoBackend.attendanceMarks(now: now) }
-    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-GxuDemo") }
-    static var simulatesOffline: Bool { ProcessInfo.processInfo.arguments.contains("-GxuDemoOffline") }
+    static var isEnabled: Bool { DebugLaunch.flag("-GxuDemo") }
+    static var simulatesOffline: Bool { DebugLaunch.flag("-GxuDemoOffline") }
 
     static let services: AppServices = {
         let client = BackendClient(session: BackendClient.makeSession(configuration: .ephemeral))
@@ -36,7 +36,7 @@ private final class OfflineAfterBackend: BackendAPI {
         self.remaining = Mutex(allowedCalls)
     }
 
-    private func check() throws {
+    private func consumeCall() throws {
         let allowed = remaining.withLock { value -> Bool in
             guard value > 0 else { return false }
             value -= 1
@@ -46,137 +46,143 @@ private final class OfflineAfterBackend: BackendAPI {
     }
 
     func get<T: Decodable & Sendable>(_ path: String, query: [String: String], auth: AuthSystem?, as type: T.Type) async throws -> T {
-        try check()
+        try consumeCall()
         return try await wrapped.get(path, query: query, auth: auth, as: type)
     }
 
     func post<T: Decodable & Sendable, Body: Encodable & Sendable>(_ path: String, body: Body, auth: AuthSystem?, as type: T.Type) async throws -> T {
-        try check()
+        try consumeCall()
         return try await wrapped.post(path, body: body, auth: auth, as: type)
     }
 }
 
 private struct DemoBackend: BackendAPI {
+    private static func respond<V: Encodable, T: Decodable>(_ value: V, as type: T.Type) throws -> T {
+        try GxuJSON.decode(type, from: try GxuJSON.encode(["data": value]))
+    }
+
+    private static func decodeData<T: Decodable>(_ body: String, as type: T.Type) throws -> T {
+        try GxuJSON.decode(type, from: Data(#"{"data":\#(body)}"#.utf8))
+    }
+
+    private static func dayText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: date)
+    }
+
     func get<T: Decodable & Sendable>(_ path: String, query: [String: String], auth: AuthSystem?, as type: T.Type) async throws -> T {
-        let body: String
         switch path {
-        case "/jw/profile/startDay": body = Self.startDays
-        case "/jw/schedule/personal": body = Self.schedule
-        case "/jw/exam": body = Self.exams
-        case "/jw/score": body = try Self.scoreResponse(query: query)
-        case "/jw/score/usual": body = #"[{"name":"平时成绩","ratio":"30","score":"90"}]"#
-        case "/feedback/public" where ProcessInfo.processInfo.arguments.contains("-GxuDemoFeedbackPages"):
-            let page = Int(query["page"] ?? "1") ?? 1
-            let start = (page - 1) * 10 + 1
+        case "/jw/profile/startDay":
+            return try Self.respond(Self.startDays, as: type)
+        case "/jw/schedule/personal":
+            return try Self.respond(Self.schedule, as: type)
+        case "/jw/exam":
+            return try Self.respond(Self.exams, as: type)
+        case "/jw/score":
+            return try Self.respond(["items": Self.scores(query: query)], as: type)
+        case "/jw/score/usual":
+            return try Self.decodeData(#"[{"name":"平时成绩","ratio":"30","score":"90"}]"#, as: type)
+        case "/feedback/public" where DebugLaunch.flag("-GxuDemoFeedbackPages"):
+            let start = ((Int(query["page"] ?? "1") ?? 1) - 1) * 10 + 1
             let items = (start..<(start + 10)).map { id in
                 #"{"id":\#(id),"type":"bug","feature":"score","content":"分页演示反馈第\#(id)条","status":"pending","adminNote":null,"createdAt":"2026-11-01T08:00:00Z","updatedAt":"2026-11-01T08:00:00Z"}"#
             }
-            body = #"{"list":[\#(items.joined(separator: ","))],"meta":{"totalPages":3}}"#
-        case "/feedback/public", "/feedback/mine/2025000000": body = #"{"list":[{"id":1,"userId":"20******01","type":"bug","feature":"class_schedule","content":"演示反馈：希望考试详情可以复制。","status":"accept","adminNote":"演示回复：已支持复制考试信息。","createdAt":"2026-11-01T08:00:00Z","updatedAt":"2026-11-02T08:00:00Z"}],"meta":{"totalPages":1}}"#
-        case "/teachers/search": body = #"{"list": [{"id": "t1", "name": "教师甲", "unit": "数学与信息科学学院", "picUrl": ""}], "pages": 1, "total": 1}"#
-        default: throw GxuError.network("演示模式不支持 \(path)")
+            return try Self.decodeData(#"{"list":[\#(items.joined(separator: ","))],"meta":{"totalPages":3}}"#, as: type)
+        case "/feedback/public", "/feedback/mine/2025000000":
+            return try Self.decodeData(#"{"list":[{"id":1,"userId":"20******01","type":"bug","feature":"class_schedule","content":"演示反馈：希望考试详情可以复制。","status":"accept","adminNote":"演示回复：已支持复制考试信息。","createdAt":"2026-11-01T08:00:00Z","updatedAt":"2026-11-02T08:00:00Z"}],"meta":{"totalPages":1}}"#, as: type)
+        case "/teachers/search":
+            return try Self.decodeData(#"{"list":[{"id":"t1","name":"教师甲","unit":"数学与信息科学学院","picUrl":""}],"pages":1,"total":1}"#, as: type)
+        default:
+            throw GxuError.network("演示模式不支持 \(path)")
         }
-        return try JSONDecoder().decode(type, from: Data(#"{"data":\#(body)}"#.utf8))
     }
 
     func post<T: Decodable & Sendable, Body: Encodable & Sendable>(_ path: String, body: Body, auth: AuthSystem?, as type: T.Type) async throws -> T {
-        if path == "/feedback" {
-            return try JSONDecoder().decode(type, from: Data(#"{"data":{"id":1}}"#.utf8))
+        switch path {
+        case "/feedback":
+            return try Self.decodeData(#"{"id":1}"#, as: type)
+        case "/jw/profile":
+            return try Self.decodeData(#"{"student_id":"2025000000","name":"演示同学","college":"土木建筑工程学院","major":"土木工程","class_name":"土木251","grade":"2025","study_years":"4"}"#, as: type)
+        default:
+            throw GxuError.network("演示模式不支持 \(path)")
         }
-        guard path == "/jw/profile" else { throw GxuError.network("演示模式不支持 \(path)") }
-        let profile = #"{"data":{"student_id":"2025000000","name":"演示同学","college":"土木建筑工程学院","major":"土木工程","class_name":"土木251","grade":"2025","study_years":"4"}}"#
-        return try JSONDecoder().decode(type, from: Data(profile.utf8))
     }
 
-    private static func scoreResponse(query: [String: String]) throws -> String {
+    private static func scores(query: [String: String]) -> [Score] {
         let year = Calendar.current.component(.year, from: .now)
-        let scores: [Score] = [
+        let all = [
             Score(id: "demo-math-first", year: year - 1, term: 1, courseName: "高等数学", credit: 4, score: 58, teacherName: "教师甲"),
             Score(id: "demo-math-retake", year: year, term: 1, courseName: "高等数学", credit: 4, score: 86, teacherName: "教师乙"),
             Score(id: "demo-writing", year: year - 1, term: 2, courseName: "学术写作", credit: 2, score: 92, teacherName: "教师甲"),
             Score(id: "demo-unspecified", year: year - 1, term: 0, courseName: "创新实践", credit: 1, score: 90),
         ]
-        let requestedYear = query["year"].flatMap { Int($0) }
-        let requestedTerm = query["term"].flatMap { Int($0) }
-        let filtered = scores.filter { score in
-            if let requestedYear, score.year != requestedYear { return false }
-            if let requestedTerm, score.term != requestedTerm { return false }
-            return true
-        }
-        let page: [String: [Score]] = ["items": filtered]
-        return String(decoding: try JSONEncoder().encode(page), as: UTF8.self)
+        let requestedYear = query["year"].flatMap(Int.init)
+        let requestedTerm = query["term"].flatMap(Int.init)
+        return all.filter { (requestedYear == nil || $0.year == requestedYear) && (requestedTerm == nil || $0.term == requestedTerm) }
     }
 
-    private static var startDays: String {
+    private static var startDays: [TermStartDay] {
         let calendar = Calendar.current
         let weekStart = calendar.dateInterval(of: .weekOfYear, for: .now)!.start
         let monday = calendar.date(byAdding: .day, value: calendar.component(.weekday, from: weekStart) == 1 ? 1 : 0, to: weekStart)!
         let current = calendar.date(byAdding: .day, value: -5 * 7, to: monday)!
         let previous = calendar.date(byAdding: .day, value: -26 * 7, to: current)!
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
         let year = calendar.component(.year, from: current)
-        return """
-        [{"year": \(year), "term": 1, "day": "\(f.string(from: current))", "week": 18, "is_current": true},
-         {"year": \(year - 1), "term": 2, "day": "\(f.string(from: previous))", "week": 18, "is_current": false}]
-        """
+        return [
+            TermStartDay(year: year, term: 1, day: dayText(current), week: 18, isCurrent: true),
+            TermStartDay(year: year - 1, term: 2, day: dayText(previous), week: 18, isCurrent: false),
+        ]
     }
 
     nonisolated static func attendanceMarks(now: Date = .now) -> [AttendanceMark] {
         let calendar = Calendar.current
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
         let slots: [(weekday: Int, periods: String)] = [(2, "1,2"), (3, "1,2"), (4, "3,4")]
         var marks: [AttendanceMark] = []
         for offset in -21...7 {
             guard let date = calendar.date(byAdding: .day, value: offset, to: now),
                   let slot = slots.first(where: { $0.weekday == calendar.component(.weekday, from: date) }) else { continue }
             let past = date < calendar.startOfDay(for: now)
-            marks.append(AttendanceMark(date: f.string(from: date), periodRange: slot.periods, statusCode: past ? [1, 2, 4][marks.count % 3] : 5))
+            marks.append(AttendanceMark(date: dayText(date), periodRange: slot.periods, statusCode: past ? [1, 2, 4][marks.count % 3] : 5))
         }
         return marks
     }
 
-    private static var exams: String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
-        func day(_ offset: Int) -> String { f.string(from: Calendar.current.date(byAdding: .day, value: offset, to: .now)!) }
-        return """
-        [{"id": "e1", "course": "高等数学", "classroom": "西3-406", "time": "\(day(1))(09:00-11:00)", "type": "期末考试", "seat": "23"},
-         {"id": "e2", "course": "大学英语", "classroom": "西2-302", "time": "\(day(5))(14:30-16:30)", "type": "期末考试", "seat": "8"}]
-        """
+    private static var exams: [Exam] {
+        func day(_ offset: Int) -> String { dayText(Calendar.current.date(byAdding: .day, value: offset, to: .now)!) }
+        return [
+            Exam(id: "e1", course: "高等数学", classroom: "西3-406", time: "\(day(1))(09:00-11:00)", type: "期末考试", seat: "23"),
+            Exam(id: "e2", course: "大学英语", classroom: "西2-302", time: "\(day(5))(14:30-16:30)", type: "期末考试", seat: "8"),
+        ]
     }
 
-    private static let schedule = """
-    {"practiceList": [{"courseName": "计算机网络原理实践", "time": "1-16周", "teacher": "教师丁"}],
-     "theoryList": [
-      \(course("高等数学", 1, "1-2", "1-16", "西3-406", "教师甲", building: "西三教"))
-      \(course("程序设计基础", 1, "1-2", "1,3,5,7,9,11,13,15", "西3-501", "教师乙", building: "西三教"))
-      \(course("高等数学", 3, "3-4", "1-16", "西3-406", "教师甲", building: "西三教"))
-      \(course("大学英语", 2, "1-2", "1-16", "西2-302", "教师丙", building: "西二教"))
-      \(course("数据结构", 2, "5-6", "1-16", "东1-201", "教师丁", building: "东一教"))
-      \(course("数据结构", 4, "5-6", "1-16", "东1-201", "教师丁", building: "东一教"))
-      \(course("线性代数", 4, "1-3", "1-12", "西3-407", "教师戊", building: "西三教"))
-      \(course("大学物理实验", 3, "5-8", "3,5,7,9,11,13", "物理实验室", "教师己", building: "实验楼"))
-      \(course("体育", 5, "3-4", "1-16", "西体育馆", "教师庚", building: "体育学院"))
-      \(course("马克思主义基本原理", 5, "1-2", "1-16", "西2-101", "教师辛", building: "西二教"))
-      \(course("计算机网络", 4, "7-8", "1-16", "东1-305", "教师壬", building: "东一教"))
-      \(course("大学生心理健康", 3, "9-11", "1-8", "网络教室", "网络教师", building: ""))
-      \(course("摄影艺术", 6, "5-6", "1-12", "艺术楼A201", "教师癸", building: "", last: true))
-     ]}
-    """
+    private static let schedule = Schedule(
+        theoryList: [
+            course("高等数学", 1, "1-2", Array(1...16), "西3-406", "教师甲", building: "西三教"),
+            course("程序设计基础", 1, "1-2", [1, 3, 5, 7, 9, 11, 13, 15], "西3-501", "教师乙", building: "西三教"),
+            course("高等数学", 3, "3-4", Array(1...16), "西3-406", "教师甲", building: "西三教"),
+            course("大学英语", 2, "1-2", Array(1...16), "西2-302", "教师丙", building: "西二教"),
+            course("数据结构", 2, "5-6", Array(1...16), "东1-201", "教师丁", building: "东一教"),
+            course("数据结构", 4, "5-6", Array(1...16), "东1-201", "教师丁", building: "东一教"),
+            course("线性代数", 4, "1-3", Array(1...12), "西3-407", "教师戊", building: "西三教"),
+            course("大学物理实验", 3, "5-8", [3, 5, 7, 9, 11, 13], "物理实验室", "教师己", building: "实验楼"),
+            course("体育", 5, "3-4", Array(1...16), "西体育馆", "教师庚", building: "体育学院"),
+            course("马克思主义基本原理", 5, "1-2", Array(1...16), "西2-101", "教师辛", building: "西二教"),
+            course("计算机网络", 4, "7-8", Array(1...16), "东1-305", "教师壬", building: "东一教"),
+            course("大学生心理健康", 3, "9-11", Array(1...8), "网络教室", "网络教师", building: ""),
+            course("摄影艺术", 6, "5-6", Array(1...12), "艺术楼A201", "教师癸", building: ""),
+        ],
+        practiceList: [PracticeCourse(courseName: "计算机网络原理实践", time: "1-16周", teacher: "教师丁")]
+    )
 
-    private static func course(_ name: String, _ weekday: Int, _ sections: String, _ weeks: String, _ venue: String, _ teacher: String, building: String, last: Bool = false) -> String {
+    private static func course(_ name: String, _ weekday: Int, _ sections: String, _ weeks: [Int], _ venue: String, _ teacher: String, building: String) -> TheoryCourse {
         let parts = sections.split(separator: "-").map { Int($0)! }
-        let expanded = weeks.contains("-") ? Array(Int(weeks.split(separator: "-")[0])!...Int(weeks.split(separator: "-")[1])!) : weeks.split(separator: ",").map { Int($0)! }
-        return """
-        {"building": "\(building)", "venueName": "\(venue)", "sectionRange": "\(sections)", "begin": \(parts[0]), "end": \(parts[1]),
-         "courseName": "\(name)", "weeks": \(expanded), "teacher": "\(teacher)", "credits": "3", "courseCategory": "专业必修",
-         "examMethod": "考试", "weekday": \(weekday), "qqGroup": "", "enrollmentCount": 60, "seatCount": 80}\(last ? "" : ",")
-        """
+        return TheoryCourse(
+            building: building, venueName: venue, sectionRange: sections, begin: parts[0], end: parts[1],
+            courseName: name, weeks: weeks, teacher: teacher, credits: "3", courseCategory: "专业必修",
+            examMethod: "考试", weekday: weekday, enrollmentCount: 60, seatCount: 80
+        )
     }
 }
 #endif

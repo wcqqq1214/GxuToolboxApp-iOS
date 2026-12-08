@@ -8,36 +8,29 @@ final class HomeCacheObservation: Sendable {
         var interactive: UInt64 = 0
     }
 
-    private struct Subscription {
-        let id: UUID
-        let continuation: AsyncStream<Void>.Continuation
-    }
-
     private struct State {
         var revision: Revision? = Revision()
-        var subscription: Subscription?
+        var subscription: (id: UUID, continuation: AsyncStream<Void>.Continuation)?
     }
 
     private final class Signal: Sendable {
         let state = Mutex(State())
 
         func fail() {
-            let continuation = state.withLock { state in
+            state.withLock { state -> AsyncStream<Void>.Continuation? in
                 state.revision = nil
                 return state.subscription?.continuation
-            }
-            continuation?.finish()
+            }?.finish()
         }
 
         func changed(interactive: Bool) {
-            let continuation = state.withLock { state -> AsyncStream<Void>.Continuation? in
+            state.withLock { state -> AsyncStream<Void>.Continuation? in
                 guard var revision = state.revision else { return nil }
                 revision.number &+= 1
                 if interactive { revision.interactive = revision.number }
                 state.revision = revision
                 return state.subscription?.continuation
-            }
-            continuation?.yield(())
+            }?.yield(())
         }
     }
 
@@ -52,11 +45,10 @@ final class HomeCacheObservation: Sendable {
                 return try await writer.writeWithoutTransaction { _ in
                     let groups = [
                         (["schedule_snapshot", "term_start_day", "campus_calendar", "exam_info"], false),
-                        (["schedule_conflict_choice", "schedule_custom_activity", "schedule_manual_adjustment", "phy_experiment"], true)
+                        (["schedule_conflict_choice", "schedule_custom_activity", "schedule_manual_adjustment", "phy_experiment"], true),
                     ]
                     return groups.map { tables, interactive in
-                        let observation = DatabaseRegionObservation(tracking: tables.map { Table<Row>($0) })
-                        return observation.start(in: writer) { _ in
+                        DatabaseRegionObservation(tracking: tables.map { Table<Row>($0) }).start(in: writer) { _ in
                             signal.fail()
                         } onChange: { _ in
                             signal.changed(interactive: interactive)
@@ -84,17 +76,15 @@ final class HomeCacheObservation: Sendable {
         let id = UUID()
         let signal = signal
         continuation.onTermination = { [weak signal] _ in
-            signal?.state.withLock { state in
-                if state.subscription?.id == id { state.subscription = nil }
-            }
+            signal?.state.withLock { if $0.subscription?.id == id { $0.subscription = nil } }
         }
-        let previous = signal.state.withLock { state in
-            let previous = state.subscription
-            if state.revision != nil { state.subscription = Subscription(id: id, continuation: continuation) }
+        let (previous, alive) = signal.state.withLock { state -> (AsyncStream<Void>.Continuation?, Bool) in
+            let previous = state.subscription?.continuation
+            if state.revision != nil { state.subscription = (id, continuation) }
             return (previous, state.revision != nil)
         }
-        previous.0?.continuation.finish()
-        if !previous.1 { continuation.finish() }
+        previous?.finish()
+        if !alive { continuation.finish() }
         return stream
     }
 

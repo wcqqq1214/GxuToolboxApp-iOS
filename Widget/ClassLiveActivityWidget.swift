@@ -1,15 +1,16 @@
 import ActivityKit
 import ClassWidgetKit
-import GxuDesign
 import SwiftUI
 import WidgetKit
 
 struct ClassLiveActivityWidget: Widget {
+    private static let scheduleURL = URL(string: "gxutool://schedule")
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ClassActivityAttributes.self) { context in
             LockScreenClassView(state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
-                .widgetURL(URL(string: "gxutool://schedule"))
+                .widgetURL(Self.scheduleURL)
         } dynamicIsland: { context in
             let state = context.state
             let stale = context.isStale
@@ -29,13 +30,13 @@ struct ClassLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text([ "\(state.beginText)–\(state.endText)", state.room].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(["\(state.beginText)–\(state.endText)", state.room].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary)
                         ClassProgressBar(state: state, isStale: stale)
                     }
                 }
             } compactLeading: {
-                Image(systemName: ClassActivityText.symbol(state, isStale: stale)).foregroundStyle(.tint)
+                symbolIcon(state, isStale: stale)
             } compactTrailing: {
                 ClassCountdownText(state: state, isStale: stale)
                     .font(.subheadline.weight(.semibold)).monospacedDigit()
@@ -44,10 +45,13 @@ struct ClassLiveActivityWidget: Widget {
                     .multilineTextAlignment(.trailing)
                     .frame(width: 48, alignment: .trailing)
             } minimal: {
-                Image(systemName: ClassActivityText.symbol(state, isStale: stale)).foregroundStyle(.tint)
+                symbolIcon(state, isStale: stale)
             }
-            .widgetURL(URL(string: "gxutool://schedule"))
+            .widgetURL(Self.scheduleURL)
         }
     }
-}
 
+    private func symbolIcon(_ state: ClassActivityAttributes.ContentState, isStale: Bool) -> some View {
+        Image(systemName: ClassActivityText.symbol(state, isStale: isStale)).foregroundStyle(.tint)
+    }
+}

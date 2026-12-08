@@ -3,24 +3,19 @@ import GxuAuth
 import GxuDesign
 import ScheduleUI
 import SwiftUI
+import Synchronization
 
 enum TeacherLookup {
-    private actor Cache {
-        private var storage: [String: [TeacherSummary]] = [:]
-        func get(_ name: String) -> [TeacherSummary]? { storage[name] }
-        func set(_ list: [TeacherSummary], for name: String) { storage[name] = list }
-    }
-
-    private static let cache = Cache()
+    private static let cache = Mutex<[String: [TeacherSummary]]>([:])
 
     static func matches(_ name: String, services: AppServices) async -> [TeacherSummary]? {
         let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return [] }
-        if let cached = await cache.get(key) { return cached }
+        if let cached = cache.withLock({ $0[key] }) { return cached }
         do {
-            let page = try await TeacherAPI(backend: services.backend).search(key)
-            await cache.set(page.list, for: key)
-            return page.list
+            let list = try await TeacherAPI(backend: services.backend).search(key).list
+            cache.withLock { $0[key] = list }
+            return list
         } catch {
             return nil
         }
