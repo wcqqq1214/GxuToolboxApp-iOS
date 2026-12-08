@@ -27,6 +27,10 @@ public actor WjxtSession {
     }
 
     public func login(username: String, password: String) async throws {
+        _ = try await loginAndFetchPending(username: username, password: password)
+    }
+
+    private func loginAndFetchPending(username: String, password: String) async throws -> String {
         var request = URLRequest(url: Self.base)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -39,14 +43,14 @@ public actor WjxtSession {
         _ = try await send(request)
         let page = try await fetchPending()
         if Self.isLoginFailure(page) { throw GxuError.invalidData("问卷系统登录失败，请检查账号和密码") }
+        return page
     }
 
     public func pendingFiles() async throws -> [WjxtPendingFile] {
         var html = try await fetchPending()
         if Self.isLoginFailure(html) {
             guard let credential = credentials.load(.oa) else { throw GxuError.notLoggedIn(.oa) }
-            try await login(username: credential.username, password: credential.password)
-            html = try await fetchPending()
+            html = try await loginAndFetchPending(username: credential.username, password: credential.password)
         }
         return Self.parsePending(html)
     }
@@ -92,26 +96,31 @@ public actor WjxtSession {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
 
+    private static let spanRegex = try! NSRegularExpression(pattern: "<span[^>]*>(.*?)</span>", options: [.dotMatchesLineSeparators, .caseInsensitive])
+    private static let linkRegex = try! NSRegularExpression(pattern: "<span[^>]*>\\s*<a[^>]*href=\"([^\"]*)\"", options: [.dotMatchesLineSeparators, .caseInsensitive])
+    private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]*>")
+    private static let idRegex = try! NSRegularExpression(pattern: "id=(\\d+)", options: [.caseInsensitive])
+
     static func parsePending(_ html: String) -> [WjxtPendingFile] {
-        func matches(_ pattern: String, in text: String) -> [[String]] {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else { return [] }
-            return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+        func matches(_ regex: NSRegularExpression, in text: String) -> [[String]] {
+            regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
             }
         }
         func stripTags(_ text: String) -> String {
-            text.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            let range = NSRange(text.startIndex..., in: text)
+            return tagRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
                 .replacingOccurrences(of: "&nbsp;", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let spans = matches("<span[^>]*>(.*?)</span>", in: html).map { stripTags($0[1]) }.filter { !$0.isEmpty }
-        let links = matches("<span[^>]*>\\s*<a[^>]*href=\"([^\"]*)\"", in: html).map { $0[1] }
+        let spans = matches(spanRegex, in: html).map { stripTags($0[1]) }.filter { !$0.isEmpty }
+        let links = matches(linkRegex, in: html).map { $0[1] }
         var result: [WjxtPendingFile] = []
         var index = 0
         while index < spans.count {
             let content = spans[index..<min(index + 3, spans.count)].joined(separator: "-")
             let href = index / 3 < links.count ? links[index / 3] : ""
-            let id = matches("id=(\\d+)", in: href).first?[1] ?? ""
+            let id = matches(idRegex, in: href).first?[1] ?? ""
             result.append(WjxtPendingFile(content: content, id: id, href: href))
             index += 3
         }

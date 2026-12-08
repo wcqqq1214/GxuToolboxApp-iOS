@@ -21,14 +21,14 @@ public struct TermCalendar: Sendable, Equatable {
         self.init(startDate: date, weekCount: termStartDay.week, calendar: calendar)
     }
 
+    private static let fractionalISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plainISO = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     static func parseDay(_ text: String, calendar: Calendar) -> Date? {
         let calendar = calendar.gregorianEquivalent
         let text = text.trimmingCharacters(in: .whitespaces)
         if text.count > 10, text.contains("T"), !isUTCMidnight(text) {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            if let instant = formatter.date(from: text) ?? plain.date(from: text) {
+            if let instant = (try? fractionalISO.parse(text)) ?? (try? plainISO.parse(text)) {
                 return calendar.startOfDay(for: instant)
             }
         }
@@ -40,7 +40,7 @@ public struct TermCalendar: Sendable, Equatable {
     }
 
     private static func isUTCMidnight(_ text: String) -> Bool {
-        text.range(of: #"^\d{4}-\d{2}-\d{2}T00:00(:00(\.0+)?)?(Z|\+00:?00)$"#, options: .regularExpression) != nil
+        text.wholeMatch(of: /^\d{4}-\d{2}-\d{2}T00:00(:00(\.0+)?)?(Z|\+00:?00)$/) != nil
     }
 
     public func date(week: Int, weekday: Int) -> Date {

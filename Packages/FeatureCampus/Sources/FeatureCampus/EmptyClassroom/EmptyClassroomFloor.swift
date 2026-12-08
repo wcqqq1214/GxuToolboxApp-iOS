@@ -59,11 +59,13 @@ public enum EmptyClassroomFloor {
         case unsupported
     }
 
+    private static let explicitFloorRegex = try! NSRegularExpression(pattern: #"(\d{1,2})\s*(层|[Ff](?![A-Za-z]))"#)
+    private static let zhLocale = Locale(identifier: "zh-Hans-CN")
+
     private static func explicitFloor(in text: String) -> ExplicitFloor {
-        guard let regex = try? NSRegularExpression(pattern: #"(\d{1,2})\s*(层|[Ff](?![A-Za-z]))"#) else { return .absent }
         let ns = text as NSString
         var sawUnderground = false
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+        for match in explicitFloorRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             let before = match.range.location > 0 ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)) : ""
             if before == "B" || before == "b" || before == "负" {
                 sawUnderground = true
@@ -89,7 +91,7 @@ public enum EmptyClassroomFloor {
     }
 
     static func compareName(_ a: String, _ b: String) -> Bool {
-        a.compare(b, options: [.numeric], range: nil, locale: Locale(identifier: "zh-Hans-CN")) == .orderedAscending
+        a.compare(b, options: [.numeric], range: nil, locale: zhLocale) == .orderedAscending
     }
 
     public static func groupBuildings(_ summaries: [RoomBuildingSummary]) -> [BuildingGroup] {

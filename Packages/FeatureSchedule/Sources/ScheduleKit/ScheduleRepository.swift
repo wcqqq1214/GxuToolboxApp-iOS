@@ -24,16 +24,20 @@ public struct ScheduleRepository: Sendable {
 
     public func cachedSchedule(studentId: String, term: AcademicTerm) async throws -> CachedSchedule? {
         try await database.writer.read { db in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: "SELECT json, updatedAt FROM schedule_snapshot WHERE studentId = ? AND year = ? AND term = ?",
-                arguments: [studentId, term.year, term.term]
-            ) else { return nil }
-            let data: Data = row["json"]
-            guard let schedule = ErrorLog.shared.attempt("cache", "解码课表缓存失败", { try JSONDecoder().decode(Schedule.self, from: data) })
-            else { return nil }
-            return CachedSchedule(schedule: schedule, updatedAt: Date(timeIntervalSince1970: row["updatedAt"]))
+            try Self.cachedSchedule(in: db, studentId: studentId, term: term)
         }
+    }
+
+    static func cachedSchedule(in db: Database, studentId: String, term: AcademicTerm, decoder: JSONDecoder = JSONDecoder()) throws -> CachedSchedule? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT json, updatedAt FROM schedule_snapshot WHERE studentId = ? AND year = ? AND term = ?",
+            arguments: [studentId, term.year, term.term]
+        ) else { return nil }
+        let data: Data = row["json"]
+        guard let schedule = ErrorLog.shared.attempt("cache", "解码课表缓存失败", { try decoder.decode(Schedule.self, from: data) })
+        else { return nil }
+        return CachedSchedule(schedule: schedule, updatedAt: Date(timeIntervalSince1970: row["updatedAt"]))
     }
 
     @discardableResult
@@ -66,9 +70,13 @@ public struct ScheduleRepository: Sendable {
 
     public func cachedStartDays() async throws -> [TermStartDay] {
         try await database.writer.read { db in
-            try Row.fetchAll(db, sql: "SELECT year, term, day, week FROM term_start_day ORDER BY year, term").map {
-                TermStartDay(year: $0["year"], term: $0["term"], day: $0["day"], week: $0["week"])
-            }
+            try Self.cachedStartDays(in: db)
+        }
+    }
+
+    static func cachedStartDays(in db: Database) throws -> [TermStartDay] {
+        try Row.fetchAll(db, sql: "SELECT year, term, day, week FROM term_start_day ORDER BY year, term").map {
+            TermStartDay(year: $0["year"], term: $0["term"], day: $0["day"], week: $0["week"])
         }
     }
 

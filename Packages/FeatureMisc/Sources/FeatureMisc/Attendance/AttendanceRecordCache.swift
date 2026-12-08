@@ -29,6 +29,7 @@ public enum AttendanceRecordCache {
            services.accounts.attendance?.loginInfo?.userId == attendanceUserId,
            services.accounts.attendance?.token == token {
             save(services, records, year: year, term: term)
+            return records
         }
         return cached(store: services.shared, studentId: studentId, year: year, term: term, attendanceUserId: attendanceUserId)
     }

@@ -44,7 +44,9 @@ public struct AttendanceView: View {
             .navigationBarTitleDisplayMode(.inline)
             .gxuHidesTabChrome()
             .task { await model.resolveContext() }
-            .task(id: LoadKey(mode: model.mode, selection: model.selection, week: model.week, ready: model.hasResolvedTermContext)) { await model.load() }
+            .task(id: LoadKey(mode: model.mode, selection: model.selection, week: model.week, ready: model.hasResolvedTermContext)) {
+                await model.load(forceRecords: false)
+            }
             .refreshable { await model.load() }
         }
 
@@ -89,15 +91,15 @@ public struct AttendanceView: View {
                 } footer: {
                     Text("本学期共有 \(model.abnormalCount) 条迟到或缺勤记录。")
                 }
-                let visibleRecords = model.visibleRecords
-                if visibleRecords.isEmpty {
+                let recordGroups = model.recordGroups
+                if recordGroups.isEmpty {
                     GxuEmptyView(
                         model.recordFilter == .abnormal ? "本学期没有迟到或缺勤记录" : "当前筛选范围内暂无考勤记录",
                         systemImage: "checkmark.circle"
                     )
                     .listRowBackground(Color.clear)
                 } else {
-                    ForEach(AttendanceDayGroup.group(visibleRecords)) { group in
+                    ForEach(recordGroups) { group in
                         Section(group.title) {
                             ForEach(group.records) { RecordRow(record: $0) }
                         }
@@ -128,7 +130,7 @@ public struct AttendanceView: View {
                     GxuEmptyView("这一周没有课", systemImage: "calendar").listRowBackground(Color.clear)
                 }
             }
-            ForEach(AttendanceDayGroup.groupCourses(model.courses)) { group in
+            ForEach(model.courseGroups) { group in
                 Section(group.title) {
                     ForEach(group.courses) { CourseRow(course: $0, state: model.state(of: $0)) }
                 }

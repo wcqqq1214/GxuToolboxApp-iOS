@@ -29,7 +29,9 @@ public struct ManualCourseAdjustment: Codable, Sendable, Hashable, Identifiable 
     }
 
     public static func apply(_ adjustments: [Self], to occurrences: [CourseOccurrence], term: TermCalendar) -> [CourseOccurrence] {
+        guard !adjustments.isEmpty else { return occurrences }
         let byID = Dictionary(adjustments.filter { $0.validationMessage == nil }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        guard !byID.isEmpty else { return occurrences }
         return occurrences.map { original in
             guard !original.course.isCustom, let adjustment = byID[original.id],
                   let first = ClassPeriods.period(adjustment.begin), let last = ClassPeriods.period(adjustment.end) else { return original }

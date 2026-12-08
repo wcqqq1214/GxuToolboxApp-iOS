@@ -57,14 +57,20 @@ public struct ExamItem: Hashable, Sendable, Identifiable {
     }
 
     public func timeLine(now: Date = .now, calendar: Calendar = .current) -> String {
+        displaySummary(now: now, calendar: calendar).timeLine
+    }
+
+    public func displaySummary(now: Date = .now, calendar: Calendar = .current) -> (timeLine: String, urgentCountdown: String?) {
         let calendar = calendar.gregorianEquivalent
         guard let date else {
             let time = exam.time.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["", "待定", "时间未定"].contains(time) ? "时间待定" : time
+            return (["", "待定", "时间未定"].contains(time) ? "时间待定" : time, nil)
         }
+        let countdown = countdownText(now: now, calendar: calendar)
+        let urgent = countdown == "今日开考" || countdown == "明日开考"
         let c = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
         let clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-        return isUrgent(now: now, calendar: calendar) ? clock : "\(c.month ?? 0)月\(c.day ?? 0)日 \(clock)"
+        return (urgent ? clock : "\(c.month ?? 0)月\(c.day ?? 0)日 \(clock)", urgent ? countdown : nil)
     }
 
     public func isUrgent(now: Date = .now, calendar: Calendar = .current) -> Bool {

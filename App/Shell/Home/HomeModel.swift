@@ -56,6 +56,7 @@ final class HomeModel {
     private var upcomingExams: [ExamItem] = []
     private(set) var colors: [String: UInt32] = [:]
     private(set) var isRefreshing = false
+    private(set) var eventRevision = 0
 
     @ObservationIgnored private var throttle = RefreshThrottle()
     @ObservationIgnored private var cache: CacheState?
@@ -75,6 +76,11 @@ final class HomeModel {
 
     func nextEvent(now: Date = .now) -> HomeEvent? {
         HomeEvent.pick(snapshot: snapshot, campus: campus, exams: exams(at: now), now: now)
+    }
+
+    func nextEvent(plan: TodayPlan?, now: Date = .now) -> HomeEvent? {
+        let calendar = snapshot?.termCalendar.calendar ?? .current
+        return HomeEvent.pick(plan: plan, campus: campus, exams: exams(at: now), now: now, calendar: calendar)
     }
 
     func observeCache(services: AppServices) async {
@@ -103,6 +109,7 @@ final class HomeModel {
             colors = [:]
             isRefreshing = false
             phase = .needsLogin
+            eventRevision &+= 1
             return nil
         }
         if let cache, cache.scope == scope { return cache }
@@ -114,6 +121,7 @@ final class HomeModel {
             upcomingExams = []
             colors = [:]
             phase = .loading
+            eventRevision &+= 1
         }
         isRefreshing = false
         let state = CacheState(scope: scope, database: services.database)
@@ -145,11 +153,19 @@ final class HomeModel {
 
     private func readCache(_ state: CacheState, services: AppServices) async {
         let studentId = state.scope.studentId
-        let repository = ScheduleRepository(backend: services.backend, database: services.database)
-        let overrides = await PhyExpOverrides.cached(database: services.database, unifiedUsername: state.scope.username)
+        let username = state.scope.username
+        let database = services.database
+        let repository = ScheduleRepository(backend: services.backend, database: database)
+        async let examsTask = (try? await ExamRepository(database: database).allExams(studentId: studentId)) ?? []
+        let overrides = await PhyExpOverrides.cached(database: database, unifiedUsername: username)
         let cached = await repository.cachedSnapshot(studentId: studentId, overrides: overrides)
-        let calendar = await CampusCalendarRepository(database: services.database).current()
-        let exams = (try? await ExamRepository(database: services.database).allExams(studentId: studentId)) ?? []
+        let calendar: CampusCalendar
+        if let cached {
+            calendar = cached.campus
+        } else {
+            calendar = await CampusCalendarRepository(database: database).current()
+        }
+        let exams = await examsTask
         guard cache === state, CacheScope(services: services) == state.scope else { return }
         campus = calendar
         if let cached {
@@ -160,6 +176,7 @@ final class HomeModel {
             phase = .ready
         }
         upcomingExams = NextExam.notEnded(in: exams)
+        eventRevision &+= 1
     }
 
     func load(services: AppServices, minimumInterval: TimeInterval = 120) async {

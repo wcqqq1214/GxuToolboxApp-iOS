@@ -54,28 +54,27 @@ private struct HomeList: View {
     let snapshot: ScheduleSnapshot
     let now: Date
 
-    private var plan: TodayPlan { snapshot.todayPlan(now: now) }
-    private var event: HomeEvent? { model.nextEvent(now: now) }
-    private var remaining: [CourseOccurrence] { plan.courses.filter { plan.status(of: $0, now: now) != .finished } }
-    private var finished: [CourseOccurrence] { plan.courses.filter { plan.status(of: $0, now: now) == .finished } }
-
     @ViewBuilder
-    private var todaySection: some View {
-        if !(plan.courses.isEmpty && plan.note != nil) { todayCoursesSection }
+    private func todaySection(plan: TodayPlan, remaining: [CourseOccurrence], finished: [CourseOccurrence]) -> some View {
+        if !(plan.courses.isEmpty && plan.note != nil) {
+            todayCoursesSection(plan: plan, remaining: remaining, finished: finished)
+        }
     }
 
     @ViewBuilder
-    private var todayCoursesSection: some View {
+    private func todayCoursesSection(plan: TodayPlan, remaining: [CourseOccurrence], finished: [CourseOccurrence]) -> some View {
         Section(header: Text("今日课程"), footer: coursesFooter) {
             if plan.courses.isEmpty {
                 StatusRow(systemImage: "cup.and.saucer", title: "没有课", subtitle: nil)
             } else {
                 ForEach(remaining) { item in
-                    CourseRow(item: item, status: plan.status(of: item, now: now), colors: model.colors)
+                    CourseRow(item: item, status: plan.status(of: item, now: now), colorHex: model.colors[item.course.courseName] ?? 0xC7CEEA)
                 }
                 if !finished.isEmpty {
                     DisclosureGroup(remaining.isEmpty ? "全部结束（\(finished.count) 节）" : "已结束的课（\(finished.count)）") {
-                        ForEach(finished) { item in CourseRow(item: item, status: .finished, colors: model.colors) }
+                        ForEach(finished) { item in
+                            CourseRow(item: item, status: .finished, colorHex: model.colors[item.course.courseName] ?? 0xC7CEEA)
+                        }
                     }
                     .foregroundStyle(.secondary)
                 }
@@ -84,7 +83,18 @@ private struct HomeList: View {
     }
 
     var body: some View {
-        List {
+        let plan = snapshot.todayPlan(now: now)
+        let event = model.nextEvent(plan: plan, now: now)
+        var remaining: [CourseOccurrence] = []
+        var finished: [CourseOccurrence] = []
+        for item in plan.courses {
+            if plan.status(of: item, now: now) == .finished {
+                finished.append(item)
+            } else {
+                remaining.append(item)
+            }
+        }
+        return List {
             Section {} header: {
                 DateHeader(plan: plan, termCalendar: snapshot.termCalendar)
                     .padding(.leading, -GxuDesign.Layout.cardInset)
@@ -104,11 +114,11 @@ private struct HomeList: View {
                 }
             case .inTerm:
                 if let note = plan.note { Section { NoteRow(note: note) } }
-                todaySection
+                todaySection(plan: plan, remaining: remaining, finished: finished)
                 if !plan.tomorrow.isEmpty {
                     Section("明天") {
                         ForEach(plan.tomorrow) { item in
-                            CourseRow(item: item, status: .upcoming, colors: model.colors)
+                            CourseRow(item: item, status: .upcoming, colorHex: model.colors[item.course.courseName] ?? 0xC7CEEA)
                         }
                     }
                 } else if remaining.isEmpty {
@@ -266,12 +276,12 @@ private struct EventCard: View {
 private struct CourseRow: View {
     let item: CourseOccurrence
     let status: TodayPlan.CourseStatus
-    let colors: [String: UInt32]
+    let colorHex: UInt32
 
     var body: some View {
         HStack(spacing: GxuDesign.Spacing.m) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(CourseTint(hex: colors[item.course.courseName] ?? 0xC7CEEA).marker)
+                .fill(CourseTint(hex: colorHex).marker)
                 .frame(width: 5, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {

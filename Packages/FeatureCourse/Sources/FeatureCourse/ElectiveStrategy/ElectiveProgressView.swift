@@ -34,7 +34,14 @@ final class ElectiveProgressModel {
         }
         let examRepo = ExamRepository(database: services.database)
         if raw?.studentId != studentId {
-            show(ElectiveProgressCache.load(services.shared, studentId: studentId), scores: try? await examRepo.allScores(studentId: studentId))
+            let cached = ElectiveProgressCache.load(services.shared, studentId: studentId)
+            let cachedScores: [Score]? = if let cached, cached.courses.contains(where: { $0.status == .review }) {
+                try? await examRepo.allScores(studentId: studentId)
+            } else {
+                nil
+            }
+            guard version == generation else { return }
+            show(cached, scores: cachedScores)
             isCached = data != nil
         }
         error = nil
@@ -44,11 +51,19 @@ final class ElectiveProgressModel {
             let result = try await ElectiveProgressAPI(backend: services.backend).fetch(studentId: studentId)
             guard version == generation else { return }
             try? ElectiveProgressCache.save(services.shared, result, studentId: studentId)
-            if result.courses.contains(where: { $0.status == .review }), let scores = try? await ScoreAPI(backend: services.backend).allScores() {
-                try? await examRepo.replaceAllScores(scores, studentId: studentId)
+            let scores: [Score]?
+            if result.courses.contains(where: { $0.status == .review }) {
+                if let remoteScores = try? await ScoreAPI(backend: services.backend).allScores() {
+                    try? await examRepo.replaceAllScores(remoteScores, studentId: studentId)
+                    scores = remoteScores
+                } else {
+                    scores = try? await examRepo.allScores(studentId: studentId)
+                }
+            } else {
+                scores = nil
             }
             guard version == generation else { return }
-            show(result, scores: try? await examRepo.allScores(studentId: studentId))
+            show(result, scores: scores)
             isCached = false
         } catch is CancellationError {
         } catch {

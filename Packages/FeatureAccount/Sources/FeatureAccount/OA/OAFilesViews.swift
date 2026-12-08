@@ -20,10 +20,11 @@ public struct OAFilesView: View {
             List {
                 ForEach(model.rows) { row in
                     NavigationLink { OAFileDetailView(row: row, demo: model.isDemo) { model.didRead($0) } } label: { Row(row: row) }
-                        .task { await model.loadMoreIfNeeded(current: row) }
                 }
-                if model.isLoading && !model.rows.isEmpty {
-                    HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear)
+                if model.hasMore && !model.rows.isEmpty && !model.isDemo {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                        .listRowBackground(Color.clear)
+                        .task { await model.loadMore() }
                 }
             }
             .overlay { placeholder }

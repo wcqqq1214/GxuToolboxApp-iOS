@@ -213,10 +213,8 @@ public struct TeacherDetailView: View {
                         let duties = ([leader.position].filter { !$0.isEmpty } + leader.duties).joined(separator: "\n")
                         if !duties.isEmpty { Section("职务与分工") { Text(duties) } }
                     }
-                    if let detail = model.detail {
-                        ForEach(TeacherSections.build(detail)) { section in
-                            TeacherSectionView(section: section)
-                        }
+                    ForEach(model.sections) { section in
+                        TeacherSectionView(section: section)
                     }
                 }
             }
@@ -227,11 +225,13 @@ public struct TeacherDetailView: View {
         }
 
         private var header: some View {
-            let detail = model.detail
-            let info = detail.map { TeacherHeader.make($0, fallbackName: teacher.name) }
-            let photo = detail.flatMap { TeacherAvatarURL.url($0.base.pic) } ?? teacher.avatarURL
-            return Section {
-                TeacherHeaderCard(info: info, name: info?.name ?? teacher.name, unit: teacher.unit, photo: photo)
+            Section {
+                TeacherHeaderCard(
+                    info: model.headerInfo,
+                    name: model.headerInfo?.name ?? teacher.name,
+                    unit: teacher.unit,
+                    photo: model.photoURL
+                )
             }
         }
     }
@@ -240,6 +240,9 @@ public struct TeacherDetailView: View {
 @MainActor @Observable
 final class TeacherDetailModel {
     private(set) var detail: TeacherDetail?
+    private(set) var headerInfo: TeacherHeader?
+    private(set) var photoURL: URL?
+    private(set) var sections: [TeacherSection] = []
     private(set) var isLoading = true
     private(set) var error: String?
     private let api: TeacherAPI
@@ -250,10 +253,11 @@ final class TeacherDetailModel {
         api = TeacherAPI(backend: services.backend)
         self.teacher = teacher
         self.leader = leader
+        self.photoURL = teacher.avatarURL
     }
 
     func load() async {
-        isLoading = true; error = nil; detail = nil
+        isLoading = true; error = nil; detail = nil; headerInfo = nil; photoURL = teacher.avatarURL; sections = []
         defer { isLoading = false }
         do {
             guard let d = try await api.profile(name: teacher.name, unit: teacher.unit) else {
@@ -261,6 +265,9 @@ final class TeacherDetailModel {
                 return
             }
             detail = d
+            headerInfo = TeacherHeader.make(d, fallbackName: teacher.name)
+            photoURL = TeacherAvatarURL.url(d.base.pic) ?? teacher.avatarURL
+            sections = TeacherSections.build(d)
         } catch is CancellationError {
         } catch {
             if leader == nil { self.error = ((error as? GxuError) ?? .network(error.localizedDescription)).userMessage }

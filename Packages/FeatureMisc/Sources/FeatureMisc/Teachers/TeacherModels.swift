@@ -18,9 +18,11 @@ public struct TeacherSummary: Decodable, Sendable, Hashable, Identifiable {
     public var id: String
     public var name: String
     public var unit: String
-    public var picURL: String
+    public var picURL: String {
+        didSet { avatarURL = TeacherAvatarURL.url(picURL) }
+    }
 
-    public var avatarURL: URL? { TeacherAvatarURL.url(picURL) }
+    public private(set) var avatarURL: URL?
 
     public static func leader(_ leader: SchoolLeader) -> TeacherSummary {
         TeacherSummary(id: leader.id, name: leader.name, unit: SchoolLeaders.unit, picURL: leader.photoURL?.absoluteString ?? "")
@@ -31,6 +33,7 @@ public struct TeacherSummary: Decodable, Sendable, Hashable, Identifiable {
         self.name = name
         self.unit = unit
         self.picURL = picURL
+        self.avatarURL = TeacherAvatarURL.url(picURL)
     }
 
     private enum CodingKeys: String, CodingKey { case id, name, unit, picUrl }
@@ -40,7 +43,9 @@ public struct TeacherSummary: Decodable, Sendable, Hashable, Identifiable {
         id = c.text(.id)
         name = c.text(.name)
         unit = c.text(.unit)
-        picURL = c.text(.picUrl)
+        let rawPicURL = c.text(.picUrl)
+        picURL = rawPicURL
+        avatarURL = TeacherAvatarURL.url(rawPicURL)
     }
 }
 
@@ -149,12 +154,9 @@ public struct TeacherHeader: Equatable, Sendable {
         let sex = d.base.sex == "1" ? "男" : d.base.sex == "2" ? "女" : ""
         var updated = ""
         if let ms = d.base.updatedAt {
-            let f = DateFormatter()
-            f.calendar = calendar.gregorianLike
-            f.timeZone = calendar.timeZone
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.dateFormat = "yyyy-MM-dd HH:mm"
-            updated = f.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+            let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+            let c = calendar.gregorianLike.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            updated = String(format: "%04d-%02d-%02d %02d:%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0, c.minute ?? 0)
         }
         return TeacherHeader(
             name: d.base.name.isEmpty ? fallbackName : d.base.name,

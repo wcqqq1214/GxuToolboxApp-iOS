@@ -24,12 +24,14 @@ public struct ScoreView: View {
         }
 
         var body: some View {
+            let visibleScores = self.visibleScores
+            let visiblePending = self.visiblePending
             List {
                 Section {
                     TermMenu(years: model.years, year: yearBinding, term: termBinding, allowsWholeYear: true,
                              isAll: Binding(get: { model.query.isAll }, set: { model.query.isAll = $0 }))
                 } footer: {
-                    if !model.scores.isEmpty { status }
+                    if !model.scores.isEmpty { status(visibleCount: visibleScores.count) }
                 }
                 if model.error != nil {
                     errorSection(model.error, hasData: !model.scores.isEmpty, updatedAt: model.lastSyncedAt) {
@@ -106,9 +108,9 @@ public struct ScoreView: View {
                      onRetry: { Task { await model.loadUsual(for: score) } })
         }
 
-        private var status: Text {
+        private func status(visibleCount: Int) -> Text {
             let count = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "共 \(model.scores.count) 条成绩" : "找到 \(visibleScores.count) 条成绩，共 \(model.scores.count) 条"
+                ? "共 \(model.scores.count) 条成绩" : "找到 \(visibleCount) 条成绩，共 \(model.scores.count) 条"
             guard let date = model.lastSyncedAt else { return Text(count) }
             let sync = Text("上次同步 \(syncText(date))")
                 .textScale(.secondary)

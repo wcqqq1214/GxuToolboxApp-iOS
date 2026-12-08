@@ -32,15 +32,24 @@ public enum ConflictResolver {
 
 extension ScheduleRepository {
     public func conflictChoices(studentId: String, term: AcademicTerm) async -> [String: String] {
-        let pairs = await ErrorLog.shared.attempt("cache", "读取冲突课程选择失败") {
-            try await database.writer.read { db -> [[String]] in
-                try Row.fetchAll(
-                    db, sql: "SELECT groupKey, choice FROM schedule_conflict_choice WHERE studentId = ? AND year = ? AND term = ?",
-                    arguments: [studentId, term.year, term.term]
-                ).map { [$0["groupKey"], $0["choice"]] }
+        await ErrorLog.shared.attempt("cache", "读取冲突课程选择失败") {
+            try await database.writer.read { db in
+                try Self.conflictChoices(in: db, studentId: studentId, term: term)
             }
+        } ?? [:]
+    }
+
+    static func conflictChoices(in db: Database, studentId: String, term: AcademicTerm) throws -> [String: String] {
+        let rows = try Row.fetchAll(
+            db, sql: "SELECT groupKey, choice FROM schedule_conflict_choice WHERE studentId = ? AND year = ? AND term = ?",
+            arguments: [studentId, term.year, term.term]
+        )
+        var choices: [String: String] = [:]
+        choices.reserveCapacity(rows.count)
+        for row in rows {
+            choices[row["groupKey"]] = row["choice"]
         }
-        return Dictionary(uniqueKeysWithValues: (pairs ?? []).map { ($0[0], $0[1]) })
+        return choices
     }
 
     public func setConflictChoice(_ choice: String, groupKey: String, studentId: String, term: AcademicTerm) async throws {

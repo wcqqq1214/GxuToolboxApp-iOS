@@ -32,6 +32,24 @@ final class ScheduleViewModel {
         let holidays: [HolidayRange]
     }
 
+    struct WeekLayout: Sendable {
+        struct DayLayout: Sendable {
+            let groups: [ConflictGroup]
+            let exams: [ExamBlock]
+            let lanes: [String: (lane: Int, count: Int)]
+        }
+
+        let dayRuns: [DayRun]
+        let coveredWeekdays: Set<Int>
+        let days: [DayLayout]
+
+        static let empty = WeekLayout(
+            dayRuns: [],
+            coveredWeekdays: [],
+            days: Array(repeating: DayLayout(groups: [], exams: [], lanes: [:]), count: 7)
+        )
+    }
+
     struct RescheduleRequest: Hashable {
         let generation: Int
         let term: AcademicTerm
@@ -78,6 +96,9 @@ final class ScheduleViewModel {
     @ObservationIgnored private var refreshingGeneration: Int?
     @ObservationIgnored private var layerLoad: (request: LayerRequest, task: Task<Void, Never>)?
     @ObservationIgnored private var indexInputs: IndexInputs?
+    private var practiceWeeks: [(course: PracticeCourse, weeks: Set<Int>)] = []
+    private var weekLayouts: [Int: WeekLayout] = [:]
+    private var makeupDaysByWeek: [Int: Set<Int>] = [:]
     private let refreshCoordinator: ScheduleRefreshCoordinator
 
     init(refreshCoordinator: ScheduleRefreshCoordinator = ScheduleRefreshCoordinator()) {
@@ -103,14 +124,21 @@ final class ScheduleViewModel {
     }
 
     func makeupDays(inWeek week: Int) -> Set<Int> {
-        Set(index.items(inWeek: week).filter(\.isMakeup).map(\.weekday))
+        makeupDaysByWeek[week] ?? []
+    }
+
+    func weekLayout(for week: Int) -> WeekLayout {
+        weekLayouts[week] ?? .empty
     }
 
     func practiceCourses(inWeek week: Int) -> [PracticeCourse] {
-        (schedule?.practiceList ?? []).filter { course in
-            let weeks = WeekParser.parse(course.time)
-            return weeks.isEmpty || weeks.contains(week)
+        practiceWeeks.compactMap { entry in
+            entry.weeks.isEmpty || entry.weeks.contains(week) ? entry.course : nil
         }
+    }
+
+    private func updatePracticeWeeks(from schedule: Schedule?) {
+        practiceWeeks = (schedule?.practiceList ?? []).map { ($0, Set(WeekParser.parse($0.time))) }
     }
 
     func weekRangeText(_ week: Int) -> String {
@@ -161,6 +189,7 @@ final class ScheduleViewModel {
 
     func loadStatic(schedule: Schedule, termCalendar: TermCalendar, campus: CampusCalendar) {
         self.schedule = schedule
+        updatePracticeWeeks(from: schedule)
         self.termCalendar = termCalendar
         self.campusCalendar = campus
         activities = []
@@ -211,24 +240,25 @@ final class ScheduleViewModel {
             guard let target = resolvedTerm, let calendar = calendar(for: target) else {
                 throw GxuError.invalidData("暂时无法获取学期信息")
             }
+            let refreshesPhysics = TermResolver.current(in: startDays, now: .now)?.academicTerm == target
+            async let physicsRefresh: Void = {
+                if refreshesPhysics {
+                    await refreshCoordinator.refreshCurrentPhysics(services: services, studentId: studentId, term: target, force: force)
+                }
+            }()
             let fresh = try await refreshCoordinator.refreshSchedule(services: services, studentId: studentId, term: target, force: force)
             guard !Task.isCancelled, gen == generation else { return }
             if previous != target {
-                let newChoices = await repository.conflictChoices(studentId: studentId, term: target)
-                let newActivities = await repository.customActivities(studentId: studentId, term: target)
-                let newAdjustments = await repository.manualCourseAdjustments(studentId: studentId, term: target)
+                let details = await repository.cachedTermDetails(studentId: studentId, term: target)
                 guard !Task.isCancelled, gen == generation else { return }
-                choices = newChoices
-                activities = newActivities
-                manualAdjustments = newAdjustments
+                choices = details.choices
+                activities = details.activities
+                manualAdjustments = details.adjustments
             }
             setTerm(target, calendar: calendar)
             apply(fresh, resetWeek: previous != target)
             refreshError = nil
-            let refreshesPhysics = TermResolver.current(in: startDays, now: .now)?.academicTerm == target
-            if refreshesPhysics {
-                await refreshCoordinator.refreshCurrentPhysics(services: services, studentId: studentId, term: target, force: force)
-            }
+            await physicsRefresh
             await reloadExams(generation: gen, afterCacheWrite: refreshesPhysics)
         } catch {
             if error.isCancellation || Task.isCancelled || gen != generation { return }
@@ -273,21 +303,40 @@ final class ScheduleViewModel {
         guard let services, let studentId, let jwSessionID, !Task.isCancelled, request == rescheduleRequest,
               services.accounts.studentId == studentId, services.accounts.jwSessionID == jwSessionID else { return }
         let repository = makeRepository(services)
-        let classIDs = Set(schedule?.theoryList.compactMap(\.rescheduleClassId) ?? [])
-        for classId in classIDs.sorted() {
-            let records = try? await repository.reschedules(classId: classId)
-            guard !Task.isCancelled, request == rescheduleRequest, services.accounts.studentId == studentId,
-                  services.accounts.jwSessionID == jwSessionID else { return }
-            if let records {
-                var bySlot: [CourseReschedule.Slot: [CourseReschedule]] = [:]
-                for record in records {
-                    for slot in record.after.slots {
-                        bySlot[slot, default: []].append(record)
-                    }
+        let classIDs = Set(schedule?.theoryList.compactMap(\.rescheduleClassId) ?? []).sorted()
+        guard !classIDs.isEmpty else { return }
+        let fetched = await withTaskGroup(of: (String, [CourseReschedule]?).self) { group in
+            var iterator = classIDs.makeIterator()
+            func enqueueNext() {
+                guard let classId = iterator.next() else { return }
+                group.addTask {
+                    if Task.isCancelled { return (classId, nil) }
+                    return (classId, try? await repository.reschedules(classId: classId))
                 }
-                reschedulesByClass[classId] = bySlot
             }
+            for _ in 0..<4 { enqueueNext() }
+            var results: [(String, [CourseReschedule]?)] = []
+            results.reserveCapacity(classIDs.count)
+            while let item = await group.next() {
+                results.append(item)
+                if !Task.isCancelled { enqueueNext() }
+            }
+            return results
         }
+        guard !Task.isCancelled, request == rescheduleRequest, services.accounts.studentId == studentId,
+              services.accounts.jwSessionID == jwSessionID else { return }
+        var updated = reschedulesByClass
+        for (classId, records) in fetched {
+            guard let records else { continue }
+            var bySlot: [CourseReschedule.Slot: [CourseReschedule]] = [:]
+            for record in records {
+                for slot in record.after.slots {
+                    bySlot[slot, default: []].append(record)
+                }
+            }
+            updated[classId] = bySlot
+        }
+        reschedulesByClass = updated
     }
 
     func showsRescheduleBadge(for occurrence: CourseOccurrence) -> Bool {
@@ -321,6 +370,7 @@ final class ScheduleViewModel {
         if examsChanged {
             index = ScheduleIndex(occurrences: index.occurrences, dayBlocks: index.dayBlocks,
                                   examBlocks: ExamPlacement.blocks(for: exams, term: termCalendar))
+            rebuildWeekLayouts()
         }
         if attendanceChanged { rebuildAttendance(calendar: termCalendar.calendar) }
     }
@@ -427,7 +477,10 @@ final class ScheduleViewModel {
         generation += 1
         pinnedTerm = term
         schedule = nil
+        updatePracticeWeeks(from: nil)
         index = ScheduleIndex(occurrences: [])
+        weekLayouts = [:]
+        makeupDaysByWeek = [:]
         indexInputs = nil
         updatedAt = nil
         phase = .loading
@@ -451,8 +504,11 @@ final class ScheduleViewModel {
         term = nil
         termCalendar = nil
         schedule = nil
+        updatePracticeWeeks(from: nil)
         updatedAt = nil
         index = ScheduleIndex(occurrences: [])
+        weekLayouts = [:]
+        makeupDaysByWeek = [:]
         indexInputs = nil
         colors = [:]
         choices = [:]
@@ -502,21 +558,20 @@ final class ScheduleViewModel {
         let previous = term
         let adjustmentRevision = localAdjustmentRevision
         let calendar = calendar(for: target)
-        let cached = try? await repository.cachedSchedule(studentId: studentId, term: target)
-        guard !Task.isCancelled, gen == generation, resolvedTerm == target, cached != nil || schedule == nil else { return }
-        let newChoices = await repository.conflictChoices(studentId: studentId, term: target)
-        let newActivities = await repository.customActivities(studentId: studentId, term: target)
-        let newAdjustments = await repository.manualCourseAdjustments(studentId: studentId, term: target)
-        guard !Task.isCancelled, gen == generation, resolvedTerm == target, adjustmentRevision == localAdjustmentRevision else { return }
+        let details = await repository.cachedTermDetails(studentId: studentId, term: target)
+        guard !Task.isCancelled, gen == generation, resolvedTerm == target,
+              details.schedule != nil || schedule == nil,
+              adjustmentRevision == localAdjustmentRevision else { return }
         setTerm(target, calendar: calendar)
-        choices = newChoices
-        activities = newActivities
-        manualAdjustments = newAdjustments
-        if let cached { apply(cached, resetWeek: previous != target) }
+        choices = details.choices
+        activities = details.activities
+        manualAdjustments = details.adjustments
+        if let cached = details.schedule { apply(cached, resetWeek: previous != target) }
     }
 
     private func apply(_ cached: CachedSchedule, resetWeek: Bool) {
         schedule = cached.schedule
+        updatePracticeWeeks(from: cached.schedule)
         updatedAt = cached.updatedAt
         guard let termCalendar else {
             phase = .failed("暂时无法获取学期开始日，请下拉刷新重试")
@@ -544,9 +599,49 @@ final class ScheduleViewModel {
         sourceOccurrences = overlaid.occurrences
         let adjusted = ManualCourseAdjustment.apply(manualAdjustments, to: sourceOccurrences, term: termCalendar)
         index = ScheduleIndex(occurrences: adjusted, dayBlocks: overlaid.dayBlocks, examBlocks: ExamPlacement.blocks(for: exams, term: termCalendar))
+        rebuildWeekLayouts()
         indexInputs = inputs
         publishWidgetSnapshot()
         return true
+    }
+
+    private func rebuildWeekLayouts() {
+        let totalWeeks = weekCount
+        var layouts: [Int: WeekLayout] = [:]
+        layouts.reserveCapacity(totalWeeks)
+        var makeups: [Int: Set<Int>] = [:]
+        for week in 1...totalWeeks {
+            let dayBlocks = index.dayBlocks(inWeek: week)
+            let dayRuns = DayRun.runs(dayBlocks)
+            let covered = Set(dayBlocks.map(\.weekday))
+            var days: [WeekLayout.DayLayout] = []
+            days.reserveCapacity(7)
+            var weekMakeup: Set<Int> = []
+            for weekday in 1...7 {
+                let dayItems = index.items(inWeek: week, weekday: weekday)
+                var regular: [CourseOccurrence] = []
+                var makeup: [CourseOccurrence] = []
+                for item in dayItems {
+                    if item.isMakeup {
+                        makeup.append(item)
+                        weekMakeup.insert(weekday)
+                    } else {
+                        regular.append(item)
+                    }
+                }
+                let groups = ScheduleExpander.conflictGroups(regular) + ScheduleExpander.conflictGroups(makeup)
+                let dayExams = index.examBlocks(inWeek: week, weekday: weekday)
+                let lanes = LaneLayout.assign(
+                    groups.map { (id: $0.id, rows: PeriodRows.rows(begin: $0.begin, end: $0.end)) }
+                        + dayExams.map { (id: "exam-\($0.id)", rows: PeriodRows.rows(begin: $0.begin, end: $0.end)) }
+                )
+                days.append(WeekLayout.DayLayout(groups: groups, exams: dayExams, lanes: lanes))
+            }
+            if !weekMakeup.isEmpty { makeups[week] = weekMakeup }
+            layouts[week] = WeekLayout(dayRuns: dayRuns, coveredWeekdays: covered, days: days)
+        }
+        weekLayouts = layouts
+        makeupDaysByWeek = makeups
     }
 
     private func rebuildAttendance(calendar: Calendar) {

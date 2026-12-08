@@ -100,13 +100,14 @@ public struct FeedbackListView: View {
             List {
                 ForEach(model.items) { item in
                     NavigationLink { FeedbackDetailView(item: item) } label: { Row(item: item) }
-                        .task { await model.loadMoreIfNeeded(current: item) }
                 }
                 if let error = model.error, !model.items.isEmpty {
                     GxuErrorView(error.userMessage) { Task { await model.reload() } }
                 }
-                if model.isLoading && !model.items.isEmpty {
-                    HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear)
+                if model.hasMore && !model.items.isEmpty && model.error == nil {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                        .listRowBackground(Color.clear)
+                        .task { await model.loadMore() }
                 }
             }
             .overlay {

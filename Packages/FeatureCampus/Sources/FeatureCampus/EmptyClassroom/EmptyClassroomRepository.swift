@@ -37,30 +37,29 @@ public struct EmptyClassroomRepository: Sendable {
 
 
     public func saveDay(year: Int, term: Int, week: Int, day: Int, payload: DayPayload, now: Date = .now) async throws {
+        let timestamp = now.timeIntervalSince1970
         try await database.writer.write { db in
+            let insertRoom = try db.cachedStatement(sql: """
+                INSERT INTO empty_room (building, name, placeType, seatCount, seatCountForExam, owner, allowToUse, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(building, name) DO NOTHING
+                """)
             for room in payload.rooms.values {
-                try db.execute(
-                    sql: """
-                    INSERT INTO empty_room (building, name, placeType, seatCount, seatCountForExam, owner, allowToUse, updatedAt)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(building, name) DO NOTHING
-                    """,
-                    arguments: [room.building, room.name, room.placeType, room.seatCount, room.seatCountForExam, room.owner, room.allowToUse, now.timeIntervalSince1970]
-                )
+                try insertRoom.execute(arguments: [
+                    room.building, room.name, room.placeType, room.seatCount, room.seatCountForExam, room.owner, room.allowToUse, timestamp
+                ])
             }
             var ids: [String: Int64] = [:]
             for row in try Row.fetchAll(db, sql: "SELECT id, building, name FROM empty_room") {
                 ids[emptyRoomKey(row["building"], row["name"])] = row["id"]
             }
             try db.execute(sql: "DELETE FROM empty_slot WHERE year = ? AND term = ? AND week = ? AND day = ?", arguments: [year, term, week, day])
+            let insertSlot = try db.cachedStatement(sql: "INSERT OR IGNORE INTO empty_slot (year, term, week, day, period, roomId) VALUES (?, ?, ?, ?, ?, ?)")
             var slotCount = 0
             for (key, periods) in payload.freePeriods {
                 guard let roomId = ids[key] else { continue }
                 for period in Set(periods) {
-                    try db.execute(
-                        sql: "INSERT OR IGNORE INTO empty_slot (year, term, week, day, period, roomId) VALUES (?, ?, ?, ?, ?, ?)",
-                        arguments: [year, term, week, day, period, roomId]
-                    )
+                    try insertSlot.execute(arguments: [year, term, week, day, period, roomId])
                 }
                 slotCount += periods.count
             }
@@ -69,7 +68,7 @@ public struct EmptyClassroomRepository: Sendable {
                 INSERT INTO empty_day (year, term, week, day, fetchedAt, slotCount) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(year, term, week, day) DO UPDATE SET fetchedAt = excluded.fetchedAt, slotCount = excluded.slotCount
                 """,
-                arguments: [year, term, week, day, now.timeIntervalSince1970, slotCount]
+                arguments: [year, term, week, day, timestamp, slotCount]
             )
             try Self.upsertSnapshot(db, year: year, term: term, week: week, fetchedAt: now)
         }
@@ -239,14 +238,15 @@ public struct EmptyClassroomRepository: Sendable {
             let hasMore = candidates.count > pageSize
             let pageIds = Array(candidates.prefix(pageSize))
             guard !pageIds.isEmpty else { return AvailableRoomsPage(rows: [], hasMore: false, totalCount: total) }
+            let pageArgs: [any DatabaseValueConvertible] = [q.year, q.term, q.week, q.day, q.startPeriod, q.endPeriod] + pageIds.map { $0 as any DatabaseValueConvertible }
             let rows = try Row.fetchAll(
                 db,
                 sql: """
                 SELECT r.*, s.period AS slotPeriod \(from)
-                WHERE \(filter) AND r.id IN (\(pageIds.map { _ in "?" }.joined(separator: ",")))
+                WHERE s.year = ? AND s.term = ? AND s.week = ? AND s.day = ? AND s.period >= ? AND s.period <= ? AND r.id IN (\(pageIds.map { _ in "?" }.joined(separator: ",")))
                 ORDER BY r.building ASC, r.name ASC, s.period ASC
                 """,
-                arguments: StatementArguments(args + pageIds.map { $0 as any DatabaseValueConvertible })
+                arguments: StatementArguments(pageArgs)
             )
             return AvailableRoomsPage(
                 rows: rows.map { AvailableRoomPeriodRow(room: Self.room($0), week: q.week, day: q.day, period: $0["slotPeriod"]) },

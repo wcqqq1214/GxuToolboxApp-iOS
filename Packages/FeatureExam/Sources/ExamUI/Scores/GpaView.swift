@@ -77,7 +77,7 @@ public struct GpaView: View {
                 }
                 if !model.scores.isEmpty {
                     if grouped {
-                        ForEach(Array(ScoreGroup.group(resolution.counted).enumerated()), id: \.element.id) { index, group in
+                        ForEach(Array(model.countedGroups.enumerated()), id: \.element.id) { index, group in
                             Section {
                                 ForEach(group.scores) { ScoreLine(score: $0, isRetake: resolution.retakeIDs.contains($0.id)) }
                             } header: {

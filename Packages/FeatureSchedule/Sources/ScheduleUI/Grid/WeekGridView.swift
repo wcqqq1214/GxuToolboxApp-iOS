@@ -121,34 +121,35 @@ struct WeekBody: View {
     let model: ScheduleViewModel
     let onSelect: (ConflictGroup) -> Void
     var onSelectExam: (GridExam) -> Void = { _ in }
+    var showsNowLine = true
     @Environment(SchedulePreferencesStore.self) private var preferences
 
     private let rowHeight = WeekGridView.rowHeight
 
     var body: some View {
+        let layout = model.weekLayout(for: week)
+        let showVenue = preferences.value.showVenueInBlock
+        let showTeacher = preferences.value.showTeacherInBlock
         GeometryReader { proxy in
             let columnWidth = (proxy.size.width - WeekGridView.timeColumnWidth) / 7
             ZStack(alignment: .topLeading) {
                 TimeColumn(rowHeight: rowHeight)
                 TodayColumn(
                     week: week, termCalendar: model.termCalendar, columnWidth: columnWidth, height: rowHeight * CGFloat(PeriodRows.count),
-                    coveredWeekdays: Set(model.index.dayBlocks(inWeek: week).map(\.weekday))
+                    coveredWeekdays: layout.coveredWeekdays
                 )
 
-                ForEach(DayRun.runs(model.index.dayBlocks(inWeek: week))) { run in
+                ForEach(layout.dayRuns) { run in
                     DayBlockView(run: run)
                         .frame(width: columnWidth * CGFloat(run.days) - 3, height: rowHeight * CGFloat(PeriodRows.count) - 3)
                         .offset(x: WeekGridView.timeColumnWidth + CGFloat(run.firstWeekday - 1) * columnWidth + 1.5, y: 1.5)
                 }
 
                 ForEach(1...7, id: \.self) { weekday in
-                    let dayItems = model.index.items(inWeek: week, weekday: weekday)
-                    let groups = ScheduleExpander.conflictGroups(dayItems.filter { !$0.isMakeup }) + ScheduleExpander.conflictGroups(dayItems.filter(\.isMakeup))
-                    let exams = model.index.examBlocks(inWeek: week, weekday: weekday)
-                    let lanes = LaneLayout.assign(
-                        groups.map { (id: $0.id, rows: PeriodRows.rows(begin: $0.begin, end: $0.end)) }
-                            + exams.map { (id: "exam-\($0.id)", rows: PeriodRows.rows(begin: $0.begin, end: $0.end)) }
-                    )
+                    let dayLayout = layout.days[weekday - 1]
+                    let groups = dayLayout.groups
+                    let exams = dayLayout.exams
+                    let lanes = dayLayout.lanes
                     ForEach(groups) { group in
                         let rows = PeriodRows.rows(begin: group.begin, end: group.end)
                         let placed = lanes[group.id] ?? (lane: 0, count: 1)
@@ -157,7 +158,7 @@ struct WeekBody: View {
                         CourseBlock(
                             group: group, selected: selected, colors: model.colors, rowHeight: rowHeight,
                             showsRescheduleBadge: model.showsRescheduleBadge(for: selected),
-                            showVenue: preferences.value.showVenueInBlock, showTeacher: preferences.value.showTeacherInBlock,
+                            showVenue: showVenue, showTeacher: showTeacher,
                             attendance: model.attendance?.status(for: selected)
                         )
                             .frame(width: laneWidth - 3, height: CGFloat(rows.count) * rowHeight - 3)
@@ -181,7 +182,7 @@ struct WeekBody: View {
                     }
                 }
 
-                if let termCalendar = model.termCalendar, termCalendar.week(containing: .now) == week {
+                if showsNowLine, let termCalendar = model.termCalendar, termCalendar.week(containing: .now) == week {
                     NowLine(rowHeight: rowHeight, calendar: termCalendar.calendar)
                 }
             }

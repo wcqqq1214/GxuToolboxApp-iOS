@@ -80,10 +80,26 @@ public enum WidgetBridge {
         let (snapshot, hasClassesToday) = await SnapshotProvider.dailySnapshot(studentId: studentId, database: services.database, unifiedUsername: unifiedUsername, now: now)
         guard !Task.isCancelled, refreshIDs[key] == refreshID, services.accounts.studentId == studentId,
               services.accounts.unifiedUsername == unifiedUsername else { return }
-        services.shared.set(snapshot, for: ScheduleKit.widgetSnapshotKey(studentId: studentId))
-        services.shared.set(hasClassesToday ? Calendar.current.startOfDay(for: now) : nil, for: WidgetShared.hadClassesDayKey)
-        services.shared.set(studentId, for: WidgetShared.activeStudentIdKey)
-        WidgetCenter.shared.reloadAllTimelines()
+        let newHadClassesDay: Date? = hasClassesToday ? Calendar.current.startOfDay(for: now) : nil
+        let previousStudent = services.shared.value(WidgetShared.activeStudentIdKey)
+        let previousHadClasses = services.shared.value(WidgetShared.hadClassesDayKey)
+        let previousSnapshot = services.shared.value(ScheduleKit.widgetSnapshotKey(studentId: studentId))
+        let isUnchanged = previousStudent == studentId
+            && previousHadClasses == newHadClassesDay
+            && previousSnapshot.map { prev in
+                Calendar.current.isDate(prev.refreshedAt, inSameDayAs: now)
+                    && prev.state == snapshot.state
+                    && prev.today == snapshot.today
+                    && prev.tomorrow == snapshot.tomorrow
+                    && prev.next == snapshot.next
+                    && prev.nextRefreshAt == snapshot.nextRefreshAt
+            } ?? false
+        if !isUnchanged {
+            services.shared.set(snapshot, for: ScheduleKit.widgetSnapshotKey(studentId: studentId))
+            services.shared.set(newHadClassesDay, for: WidgetShared.hadClassesDayKey)
+            services.shared.set(studentId, for: WidgetShared.activeStudentIdKey)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         await syncActivity(snapshot, now)
     }
 

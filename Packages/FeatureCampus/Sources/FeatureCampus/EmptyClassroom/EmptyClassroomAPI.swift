@@ -91,7 +91,9 @@ public struct EmptyClassroomAPI: Sendable {
     public func fetchDay(year: Int, term: Int, week: Int, day: Int, onPeriod: (@Sendable (Int, Int) -> Void)? = nil) async throws -> DayPayload {
         try Task.checkCancellation()
         let results = try await withThrowingTaskGroup(of: (Int, [ClassroomPage.Item]).self) { group in
-            for period in 1...EmptyClassroomConstants.periods {
+            var periods = (1...EmptyClassroomConstants.periods).makeIterator()
+            func enqueueNext() {
+                guard let period = periods.next() else { return }
                 group.addTask {
                     let items = try await Self.collectSlotPages { pageNum in
                         try await requestPage(year: year, term: term, week: week, day: day, period: period, pageNum: pageNum)
@@ -100,8 +102,13 @@ public struct EmptyClassroomAPI: Sendable {
                     return (period, items)
                 }
             }
+            for _ in 0..<4 { enqueueNext() }
             var all: [(Int, [ClassroomPage.Item])] = []
-            for try await result in group { all.append(result) }
+            all.reserveCapacity(EmptyClassroomConstants.periods)
+            while let result = try await group.next() {
+                all.append(result)
+                if !Task.isCancelled { enqueueNext() }
+            }
             return all
         }
         var rooms: [String: RoomPayload] = [:]
@@ -111,7 +118,7 @@ public struct EmptyClassroomAPI: Sendable {
                 let building = item.building.trimmingCharacters(in: .whitespaces)
                 let name = item.classroomName.trimmingCharacters(in: .whitespaces)
                 guard !name.isEmpty else { continue }
-                let key = emptyRoomKey(building, name)
+                let key = "\(building)\u{0}\(name)"
                 if rooms[key] == nil {
                     rooms[key] = RoomPayload(
                         key: key, building: building, name: name, placeType: item.placeType,
@@ -119,10 +126,9 @@ public struct EmptyClassroomAPI: Sendable {
                         owner: item.owner, allowToUse: item.allowToUse
                     )
                 }
-                if free[key]?.contains(period) != true { free[key, default: []].append(period) }
+                if free[key]?.last != period { free[key, default: []].append(period) }
             }
         }
-        for key in free.keys { free[key] = Array(Set(free[key] ?? [])).sorted() }
         return DayPayload(day: day, rooms: rooms, freePeriods: free)
     }
 

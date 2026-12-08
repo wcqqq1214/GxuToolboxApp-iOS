@@ -116,19 +116,37 @@ public struct ExamRepository: Sendable {
     public func replaceScores(_ scores: [Score], studentId: String, year: Int, term: Int, now: Date = .now) async throws {
         try await database.writer.write { db in
             let keep = Set(scores.map(\.id))
-            let stale = try ScoreRecord
-                .filter(Column("studentId") == studentId && Column("year") == year && Column("term") == term)
-                .fetchAll(db)
-                .filter { !keep.contains($0.id) }
-            for row in stale {
-                try ScoreRecord.filter(Column("studentId") == studentId && Column("id") == row.id).deleteAll(db)
+            let existingTermIds = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM score WHERE studentId = ? AND year = ? AND term = ?",
+                arguments: [studentId, year, term]
+            )
+            let staleIds = existingTermIds.filter { !keep.contains($0) }
+            if !staleIds.isEmpty {
+                try ScoreRecord
+                    .filter(Column("studentId") == studentId && staleIds.contains(Column("id")))
+                    .deleteAll(db)
+            }
+            var existingUsual: [String: String] = [:]
+            if !keep.isEmpty {
+                let idList = Array(keep)
+                let marks = idList.map { _ in "?" }.joined(separator: ",")
+                let args: [any DatabaseValueConvertible] = [studentId] + idList
+                for row in try Row.fetchAll(
+                    db,
+                    sql: "SELECT id, usualScoreJSON FROM score WHERE studentId = ? AND usualScoreJSON IS NOT NULL AND id IN (\(marks))",
+                    arguments: StatementArguments(args)
+                ) {
+                    if let json: String = row["usualScoreJSON"] {
+                        existingUsual[row["id"]] = json
+                    }
+                }
             }
             for s in scores {
-                let existing = try ScoreRecord.filter(Column("studentId") == studentId && Column("id") == s.id).fetchOne(db)
                 try ScoreRecord(
                     studentId: studentId, id: s.id, year: s.year, term: s.term, courseName: s.courseName,
                     credit: s.credit, score: s.score, teacherName: s.teacherName, uploadAt: s.uploadAt,
-                    usualScoreJSON: existing?.usualScoreJSON, updatedAt: now
+                    usualScoreJSON: existingUsual[s.id], updatedAt: now
                 ).save(db)
             }
         }

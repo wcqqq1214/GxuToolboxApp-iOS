@@ -11,15 +11,32 @@ final class AttendanceViewModel {
     enum Access: Equatable { case ok, notLoggedIn, expired }
     struct Selection: Hashable { var year: Int; var term: Int }
 
+    private struct RecordsKey: Equatable {
+        let selection: Selection
+        let studentId: String?
+        let token: String?
+    }
+
     var mode: Mode = .records
     var selection: Selection { didSet { if oldValue != selection { resetForSelection() } } }
     var week = 1
-    var recordFilter: AttendanceFilter = .abnormalAndRecent
+    var recordFilter: AttendanceFilter = .abnormalAndRecent {
+        didSet { if oldValue != recordFilter { updateRecordGroups() } }
+    }
 
     private(set) var years: [Int] = TermOptions.years(enrollmentYear: nil)
     private(set) var totalWeeks = 20
-    private(set) var records: [AttendanceRecord] = []
-    private(set) var courses: [AttendanceCourse] = []
+    private(set) var records: [AttendanceRecord] = [] {
+        didSet { rebuildRecordCaches() }
+    }
+    private(set) var courses: [AttendanceCourse] = [] {
+        didSet { courseGroups = AttendanceDayGroup.groupCourses(courses) }
+    }
+    private(set) var abnormalCount = 0
+    private(set) var recordGroups: [AttendanceDayGroup] = []
+    private(set) var courseGroups: [AttendanceCourseGroup] = []
+    private var stateByCourseID: [String: AttendanceState] = [:]
+    @ObservationIgnored private var loadedRecordsKey: RecordsKey?
     private(set) var isLoading = false
     private(set) var error: GxuError?
     private(set) var access: Access = .ok
@@ -43,9 +60,11 @@ final class AttendanceViewModel {
 
     func resolveContext() async {
         guard !hasResolvedTermContext else { return }
-        let context = await resolveTermContext(services: services)
+        async let contextTask = resolveTermContext(services: services)
+        async let startDaysTask = (try? await ScheduleRepository(backend: services.backend, database: services.database).cachedStartDays()) ?? []
+        let (context, loadedStartDays) = await (contextTask, startDaysTask)
         years = context.years
-        startDays = (try? await ScheduleRepository(backend: services.backend, database: services.database).cachedStartDays()) ?? []
+        startDays = loadedStartDays
         selection = Selection(year: context.term.year, term: context.term.term)
         week = AttendanceWeek.initial(year: selection.year, term: selection.term, startDays: startDays)
         hasResolvedTermContext = true
@@ -53,9 +72,27 @@ final class AttendanceViewModel {
 
     var summary: AttendanceSummary { AttendanceSummary(records) }
     var visibleRecords: [AttendanceRecord] { recordFilter.visible(records) }
-    var abnormalCount: Int { records.filter(\.isAbnormal).count }
+
+    private func rebuildRecordCaches() {
+        var abnormal = 0
+        var stateMap: [String: AttendanceState] = [:]
+        stateMap.reserveCapacity(records.count)
+        for record in records {
+            if record.isAbnormal { abnormal += 1 }
+            let key = "\(record.date)-\(record.periodRange)"
+            if stateMap[key] == nil { stateMap[key] = record.state }
+        }
+        abnormalCount = abnormal
+        stateByCourseID = stateMap
+        updateRecordGroups()
+    }
+
+    private func updateRecordGroups() {
+        recordGroups = AttendanceDayGroup.group(recordFilter.visible(records))
+    }
 
     private func resetForSelection() {
+        loadedRecordsKey = nil
         records = []; courses = []; totalWeeks = 20; error = nil
         week = AttendanceWeek.initial(year: selection.year, term: selection.term, startDays: startDays)
         loadVersion += 1
@@ -78,7 +115,7 @@ final class AttendanceViewModel {
         }
     }
 
-    func load() async {
+    func load(forceRecords: Bool = true) async {
         guard hasResolvedTermContext, checkAccess() else { return }
         error = nil
         loadVersion += 1
@@ -86,16 +123,47 @@ final class AttendanceViewModel {
         let selection = selection, week = week, mode = mode
         let studentId = services.accounts.studentId
         let token = services.accounts.attendance?.token
+        let recordsKey = RecordsKey(selection: selection, studentId: studentId, token: token)
+        let needsRecords = forceRecords || loadedRecordsKey != recordsKey
         isLoading = true
         defer { if version == loadVersion { isLoading = false } }
         do {
-            let loadedRecords = try await api.records(year: selection.year, term: selection.term)
-            guard version == loadVersion, !Task.isCancelled,
-                  services.accounts.studentId == studentId,
-                  services.accounts.attendance?.token == token else { return }
-            records = loadedRecords
-            AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
-            if mode == .schedule {
+            if needsRecords && mode == .schedule {
+                let userId = services.accounts.attendance?.loginInfo?.userId
+                async let recordsTask = api.records(year: selection.year, term: selection.term)
+                if let userId {
+                    async let scheduleTask = api.schedule(year: selection.year, term: selection.term, week: week, userId: userId)
+                    let loadedRecords = try await recordsTask
+                    guard version == loadVersion, !Task.isCancelled,
+                          services.accounts.studentId == studentId,
+                          services.accounts.attendance?.token == token else { return }
+                    records = loadedRecords
+                    loadedRecordsKey = recordsKey
+                    AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
+                    let loaded = try await scheduleTask
+                    guard version == loadVersion else { return }
+                    courses = loaded?.courses ?? []
+                    totalWeeks = max(loaded?.totalWeeks ?? 20, 1)
+                    self.week = min(max(self.week, 1), totalWeeks)
+                } else {
+                    let loadedRecords = try await recordsTask
+                    guard version == loadVersion, !Task.isCancelled,
+                          services.accounts.studentId == studentId,
+                          services.accounts.attendance?.token == token else { return }
+                    records = loadedRecords
+                    loadedRecordsKey = recordsKey
+                    AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
+                    throw GxuError.sessionExpired(.attendance)
+                }
+            } else if needsRecords {
+                let loadedRecords = try await api.records(year: selection.year, term: selection.term)
+                guard version == loadVersion, !Task.isCancelled,
+                      services.accounts.studentId == studentId,
+                      services.accounts.attendance?.token == token else { return }
+                records = loadedRecords
+                loadedRecordsKey = recordsKey
+                AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
+            } else if mode == .schedule {
                 guard let userId = services.accounts.attendance?.loginInfo?.userId else { throw GxuError.sessionExpired(.attendance) }
                 let loaded = try await api.schedule(year: selection.year, term: selection.term, week: week, userId: userId)
                 guard version == loadVersion else { return }
@@ -110,7 +178,7 @@ final class AttendanceViewModel {
     }
 
     func state(of course: AttendanceCourse) -> AttendanceState? {
-        records.first { "\($0.date)-\($0.periodRange)" == course.id }?.state
+        stateByCourseID[course.id]
     }
 }
 
@@ -144,37 +212,47 @@ enum AttendanceFilter: Hashable {
 
 struct AttendanceDayGroup: Equatable, Identifiable {
     var day: String
+    var title: String
     var records: [AttendanceRecord]
     var id: String { day }
 
-    static func group(_ records: [AttendanceRecord]) -> [AttendanceDayGroup] {
+    init(day: String, records: [AttendanceRecord], calendar: Calendar = .current) {
+        self.day = day
+        self.title = Self.title(of: day, calendar: calendar)
+        self.records = records
+    }
+
+    static func group(_ records: [AttendanceRecord], calendar: Calendar = .current) -> [AttendanceDayGroup] {
         Dictionary(grouping: records) { String($0.date.prefix(10)) }
-            .map { AttendanceDayGroup(day: $0.key, records: $0.value) }
+            .map { AttendanceDayGroup(day: $0.key, records: $0.value, calendar: calendar) }
             .sorted { $0.day > $1.day }
     }
 
-    var title: String { Self.title(of: day) }
-
-    static func title(of day: String) -> String {
-        let cal = Calendar.current
-        guard let date = AttendanceDay.parse(day, calendar: cal) else { return day }
-        let c = cal.dateComponents([.month, .day], from: date)
-        let weekday = ["一", "二", "三", "四", "五", "六", "日"][(cal.component(.weekday, from: date) + 5) % 7]
+    static func title(of day: String, calendar: Calendar = .current) -> String {
+        guard let date = AttendanceDay.parse(day, calendar: calendar) else { return day }
+        let c = calendar.dateComponents([.month, .day], from: date)
+        let weekday = ["一", "二", "三", "四", "五", "六", "日"][(calendar.component(.weekday, from: date) + 5) % 7]
         return "\(c.month ?? 0)月\(c.day ?? 0)日 周\(weekday)"
     }
 }
 
 struct AttendanceCourseGroup: Equatable, Identifiable {
     var day: String
+    var title: String
     var courses: [AttendanceCourse]
     var id: String { day }
-    var title: String { AttendanceDayGroup.title(of: day) }
+
+    init(day: String, courses: [AttendanceCourse], calendar: Calendar = .current) {
+        self.day = day
+        self.title = AttendanceDayGroup.title(of: day, calendar: calendar)
+        self.courses = courses
+    }
 }
 
 extension AttendanceDayGroup {
-    static func groupCourses(_ courses: [AttendanceCourse]) -> [AttendanceCourseGroup] {
+    static func groupCourses(_ courses: [AttendanceCourse], calendar: Calendar = .current) -> [AttendanceCourseGroup] {
         Dictionary(grouping: courses, by: \.day)
-            .map { AttendanceCourseGroup(day: $0.key, courses: $0.value.sorted { $0.firstPeriod < $1.firstPeriod }) }
+            .map { AttendanceCourseGroup(day: $0.key, courses: $0.value.sorted { $0.firstPeriod < $1.firstPeriod }, calendar: calendar) }
             .sorted { $0.day < $1.day }
     }
 }

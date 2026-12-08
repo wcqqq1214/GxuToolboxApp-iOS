@@ -75,14 +75,18 @@ public actor OASession {
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let generation = self.generation
-        if tokens.load() == nil { try await renew() }
-        try checkGeneration(generation)
-        var (data, response) = try await perform(authorized(request))
+        var token = tokens.load()
+        if token == nil {
+            try await renew()
+            try checkGeneration(generation)
+            token = tokens.load()
+        }
+        var (data, response) = try await perform(authorized(request, token: token))
         try checkGeneration(generation)
         if Self.isUnauthorized(data, response) {
             try await renew()
             try checkGeneration(generation)
-            (data, response) = try await perform(authorized(request))
+            (data, response) = try await perform(authorized(request, token: tokens.load()))
             try checkGeneration(generation)
             if Self.isUnauthorized(data, response) {
                 observer?(.needsRelogin)
@@ -183,14 +187,23 @@ public actor OASession {
     private static func isUnauthorized(_ data: Data, _ response: HTTPURLResponse) -> Bool {
         if response.statusCode == 401 { return true }
         guard (200..<300).contains(response.statusCode),
+              looksLikeJSONObject(data),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return (object["code"] as? Int) == 401
     }
 
-    private func authorized(_ request: URLRequest) -> URLRequest {
+    private static func looksLikeJSONObject(_ data: Data) -> Bool {
+        for byte in data {
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D { continue }
+            return byte == 0x7B
+        }
+        return false
+    }
+
+    private func authorized(_ request: URLRequest, token: String?) -> URLRequest {
         var request = request
         if let url = request.url, url.scheme == "https", url.host?.lowercased() == Self.oaHost,
-           url.port == nil || url.port == 443, let token = tokens.load() {
+           url.port == nil || url.port == 443, let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             if let cookie = HTTPCookie(properties: [
                 .originURL: url, .domain: Self.oaHost, .path: "/", .name: "token", .value: token, .secure: "TRUE",

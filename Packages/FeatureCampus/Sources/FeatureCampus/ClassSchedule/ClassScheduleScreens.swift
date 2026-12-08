@@ -145,7 +145,8 @@ struct ClassScheduleView: View {
     }
 
     private var list: some View {
-        List {
+        let classes = visibleClasses
+        return List {
             Section("筛选") {
                 Picker("学期", selection: Binding(get: { model.term }, set: { model.term = $0; model.termChanged() })) {
                     ForEach(context.terms, id: \.self) { Text($0.displayName).tag(Optional($0)) }
@@ -171,10 +172,10 @@ struct ClassScheduleView: View {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         Button("重试") { model.retry() }
                     }
-                } else if visibleClasses.isEmpty {
+                } else if classes.isEmpty {
                     Text(search.isEmpty ? "这个学期没有符合条件的班级，试试换个学期、年级或专业" : "没有名称含“\(search)”的班级").foregroundStyle(.secondary)
                 } else {
-                    ForEach(visibleClasses) { info in
+                    ForEach(classes) { info in
                         NavigationLink {
                             ClassScheduleDetailView(info: info, term: model.term ?? context.terms[0], context: context)
                         } label: {
@@ -183,7 +184,7 @@ struct ClassScheduleView: View {
                     }
                 }
             } header: {
-                Text(model.classes.isEmpty ? "班级" : "班级（\(visibleClasses.count)）")
+                Text(model.classes.isEmpty ? "班级" : "班级（\(classes.count)）")
             } footer: {
                 if !model.classes.isEmpty { Text("点一个班级查看它的课表。") }
             }

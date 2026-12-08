@@ -9,10 +9,17 @@ struct MapNavigationView: View {
     @State private var query = ""
 
     private var places: [CampusPlace] {
-        CampusPlaces.all.filter { (type.isEmpty || $0.type == type) && $0.matches(query: query) }
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        return CampusPlaces.all.filter { place in
+            guard type.isEmpty || place.type == type else { return false }
+            return trimmed.isEmpty || place.name.localizedStandardContains(trimmed)
+                || place.fullName.localizedStandardContains(trimmed)
+                || place.aliases.contains { $0.localizedStandardContains(trimmed) }
+        }
     }
 
     var body: some View {
+        let places = self.places
         List {
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -29,7 +36,7 @@ struct MapNavigationView: View {
             Section {
                 ForEach(places) { place in
                     Button {
-                        flow.open(text: place.fullName, openURL: openURL)
+                        flow.open(text: place.fullName, keyword: place.fullName, openURL: openURL)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {

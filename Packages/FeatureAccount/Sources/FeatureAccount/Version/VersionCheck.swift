@@ -31,13 +31,32 @@ public enum VersionCheck {
         return AppUpdate(versionName: newest.versionName, versionCode: newest.versionCode, notes: newest.desc ?? "", url: url)
     }
 
-    private static func entries(in data: Data) -> [Entry] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let raw = root["ios"] as? [[String: Any]] else { return [] }
-        return raw.compactMap { dict -> Entry? in
-            guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
-            return try? JSONDecoder().decode(Entry.self, from: data)
+    private struct LossyEnvelope: Decodable {
+        private struct Skip: Decodable {}
+        let ios: [Entry]
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            guard var array = try? container.nestedUnkeyedContainer(forKey: .ios) else {
+                ios = []
+                return
+            }
+            var parsed: [Entry] = []
+            while !array.isAtEnd {
+                if let entry = try? array.decode(Entry.self) {
+                    parsed.append(entry)
+                } else {
+                    _ = try? array.decode(Skip.self)
+                }
+            }
+            ios = parsed
         }
+
+        private enum CodingKeys: String, CodingKey { case ios }
+    }
+
+    private static func entries(in data: Data) -> [Entry] {
+        (try? JSONDecoder().decode(LossyEnvelope.self, from: data))?.ios ?? []
     }
 
     public static func check(session: URLSession = .shared) async -> AppUpdate? {

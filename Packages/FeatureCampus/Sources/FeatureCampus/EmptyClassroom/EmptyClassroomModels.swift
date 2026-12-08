@@ -72,6 +72,7 @@ public struct ClassroomPage: Decodable, Sendable, Equatable {
 
 private extension KeyedDecodingContainer {
     func text(_ key: Key) -> String {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return "" }
         if let s = try? decode(String.self, forKey: key) { return s }
         if let n = try? decode(Int.self, forKey: key) { return String(n) }
         if let d = try? decode(Double.self, forKey: key) { return String(d) }
@@ -79,6 +80,7 @@ private extension KeyedDecodingContainer {
     }
 
     func count(_ key: Key) -> Int? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
         if let n = try? decode(Int.self, forKey: key) { return n >= 0 ? n : nil }
         if let s = try? decode(String.self, forKey: key), let n = Int(s.trimmingCharacters(in: .whitespaces)) { return n >= 0 ? n : nil }
         return nil
@@ -210,9 +212,20 @@ public enum EmptyClassroomLogic {
     }
 
     static func compareDatabaseText(_ a: String, _ b: String) -> Int {
-        let l = Array(a.unicodeScalars), r = Array(b.unicodeScalars)
-        for i in 0..<min(l.count, r.count) where l[i].value != r[i].value { return Int(l[i].value) - Int(r[i].value) }
-        return l.count - r.count
+        var li = a.unicodeScalars.makeIterator()
+        var ri = b.unicodeScalars.makeIterator()
+        while true {
+            switch (li.next(), ri.next()) {
+            case let (l?, r?):
+                if l.value != r.value { return Int(l.value) - Int(r.value) }
+            case (.some, .none):
+                return 1
+            case (.none, .some):
+                return -1
+            case (.none, .none):
+                return 0
+            }
+        }
     }
 
     static func compareRoom(_ a: RoomRecord, _ b: RoomRecord) -> Bool {

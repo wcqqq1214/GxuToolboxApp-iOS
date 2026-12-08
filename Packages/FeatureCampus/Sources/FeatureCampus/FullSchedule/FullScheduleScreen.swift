@@ -83,6 +83,7 @@ final class FullScheduleModel {
         let requestRevision = scanRevision
         let (school, moment) = (schoolId, moment)
         results = []
+        grouped = []
         total = 0
         checked = 0
         failedCount = 0
@@ -108,6 +109,7 @@ final class FullScheduleModel {
     private func begin(total: Int, majorNames: [String: String]) {
         self.total = total
         self.majorNames = majorNames
+        rebuildGrouped()
     }
 
     enum Outcome: Sendable {
@@ -120,7 +122,9 @@ final class FullScheduleModel {
         guard requestRevision == scanRevision else { return }
         checked += 1
         switch outcome {
-        case .inSession(let item): results.append(item)
+        case .inSession(let item):
+            results.append(item)
+            rebuildGrouped()
         case .free: break
         case .failed: failedCount += 1
         }
@@ -154,8 +158,10 @@ final class FullScheduleModel {
         }
     }
 
-    var grouped: [(major: String, items: [ClassInSession])] {
-        Dictionary(grouping: results, by: \.info.majorId)
+    private(set) var grouped: [(major: String, items: [ClassInSession])] = []
+
+    private func rebuildGrouped() {
+        grouped = Dictionary(grouping: results, by: \.info.majorId)
             .map { id, items in
                 (major: majorNames[id] ?? "其他专业", items: items.sorted { $0.info.className < $1.info.className })
             }

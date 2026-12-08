@@ -17,7 +17,8 @@ struct RootView: View {
     @State private var selection: AppTab = Self.initialTab
     @State private var home: HomeModel
     @State private var scheduleRefresh: ScheduleRefreshCoordinator
-    @State private var clock = Date.now
+    @State private var currentDay = Calendar.current.startOfDay(for: .now)
+    @State private var hasNextEvent = false
     @State private var preferences = SchedulePreferencesStore(shared: RootView.makeSharedStore())
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.services) private var services
@@ -72,30 +73,44 @@ struct RootView: View {
             }
         }
         .gxuTabBarFixed()
-        .gxuTabAccessory(isEnabled: selection.showsNextEventAccessory && home.hasNextEvent(now: clock)) { NextEventAccessory(model: home) }
+        .gxuTabAccessory(isEnabled: selection.showsNextEventAccessory && hasNextEvent) { NextEventAccessory(model: home) }
         .gxuTheme(theme)
         .environment(preferences)
         .environment(\.scheduleMapPlan, Self.mapPlan)
         .environment(\.scheduleTeacherSupport, TeacherLookup.support(services: resolvedServices))
         .task {
+            updateAccessoryAndDay()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                clock = .now
+                updateAccessoryAndDay()
             }
         }
+        .onChange(of: selection) { updateAccessoryAndDay() }
+        .onChange(of: home.eventRevision) { updateAccessoryAndDay() }
         .task(id: accountKey) {
             await home.load(services: resolvedServices)
         }
         .task(id: HomeCacheKey(account: accountKey, unifiedUsername: resolvedServices.accounts.unifiedUsername,
-                               day: Calendar.current.startOfDay(for: clock))) {
+                               day: currentDay)) {
             await home.observeCache(services: resolvedServices)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await home.load(services: resolvedServices) } }
+            if phase == .active {
+                updateAccessoryAndDay()
+                Task { await home.load(services: resolvedServices) }
+            }
         }
         #if DEBUG
         .environment(\.services, DemoMode.isEnabled ? DemoMode.services : services)
         #endif
+    }
+
+    private func updateAccessoryAndDay() {
+        let now = Date.now
+        let day = Calendar.current.startOfDay(for: now)
+        if day != currentDay { currentDay = day }
+        let next = selection.showsNextEventAccessory && home.hasNextEvent(now: now)
+        if next != hasNextEvent { hasNextEvent = next }
     }
 }
 
@@ -107,22 +122,29 @@ extension RootView {
     private var layersProvider: ScheduleExtraLayersProvider {
         let services = resolvedServices
         return { studentId, term in
-            let items = ((try? await ExamRepository(database: services.database).exams(studentId: studentId, term: term)) ?? []).map { ExamItem($0) }
-            let exams = items.compactMap { item -> GridExam? in
+            let unifiedUsername = await MainActor.run { services.accounts.unifiedUsername }
+            async let examsTask = ((try? await ExamRepository(database: services.database).exams(studentId: studentId, term: term)) ?? [])
+            async let overridesTask = PhyExpOverrides.cached(database: services.database, unifiedUsername: unifiedUsername)
+            let (rawExams, overrides) = await (examsTask, overridesTask)
+            let exams = rawExams.map { ExamItem($0) }.compactMap { item -> GridExam? in
                 guard let start = item.date, let end = Self.examEnd(item.exam.time, start: start) else { return nil }
                 return GridExam(id: item.id, title: item.exam.course, location: item.exam.classroom, seat: item.exam.seatText, kind: item.exam.type, start: start, end: end, term: term)
             }
-            let overrides = await PhyExpOverrides.cached(database: services.database, unifiedUsername: await services.accounts.unifiedUsername)
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-GxuDemo") { return ScheduleExtraLayers(exams: exams, overrides: overrides, attendance: DemoMode.attendanceMarks()) }
             #endif
-            let attendance = await MainActor.run {
-                guard services.accounts.studentId == studentId,
-                      let userId = services.accounts.attendance?.loginInfo?.userId else { return [AttendanceMark]() }
-                return AttendanceRecordCache.cached(store: services.shared, studentId: studentId, year: term.year,
-                                                    term: term.term, attendanceUserId: userId).map {
+            let attendanceContext = await MainActor.run {
+                (matched: services.accounts.studentId == studentId, userId: services.accounts.attendance?.loginInfo?.userId)
+            }
+            let attendance: [AttendanceMark]
+            if attendanceContext.matched, let userId = attendanceContext.userId {
+                attendance = AttendanceRecordCache.cached(
+                    store: services.shared, studentId: studentId, year: term.year, term: term.term, attendanceUserId: userId
+                ).map {
                     AttendanceMark(date: $0.date, periodRange: $0.periodRange, statusCode: $0.statusCode)
                 }
+            } else {
+                attendance = []
             }
             return ScheduleExtraLayers(exams: exams, overrides: overrides, attendance: attendance)
         }

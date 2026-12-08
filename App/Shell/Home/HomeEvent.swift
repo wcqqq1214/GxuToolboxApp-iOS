@@ -26,9 +26,13 @@ enum HomeEvent: Equatable {
 
     static func pick(snapshot: ScheduleSnapshot?, campus: CampusCalendar? = nil, exams: [ExamItem], now: Date, calendar: Calendar = .current) -> HomeEvent? {
         let calendar = snapshot?.termCalendar.calendar ?? calendar
-        let holidays = (campus ?? snapshot?.campus ?? .empty).holidays
-        let holiday = NextHoliday.next(holidays: holidays, calendar: calendar, now: now)
+        let resolvedCampus = campus ?? snapshot?.campus ?? .empty
         let plan = snapshot?.todayPlan(now: now)
+        return pick(plan: plan, campus: resolvedCampus, exams: exams, now: now, calendar: calendar)
+    }
+
+    static func pick(plan: TodayPlan?, campus: CampusCalendar, exams: [ExamItem], now: Date, calendar: Calendar = .current) -> HomeEvent? {
+        let holiday = NextHoliday.next(holidays: campus.holidays, calendar: calendar, now: now)
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-GxuPickEvent"), i + 1 < args.count {

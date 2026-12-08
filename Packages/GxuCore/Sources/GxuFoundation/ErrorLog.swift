@@ -27,8 +27,9 @@ public final class ErrorLog: @unchecked Sendable {
     private var previousFile: URL { directory.appendingPathComponent("errors.1.log") }
 
     public func record(_ category: String, _ message: String) {
-        let line = "\(formatter.string(from: Date())) [\(category)] \(Self.redact(message))\n"
+        let redacted = Self.redact(message)
         lock.withLock {
+            let line = "\(formatter.string(from: Date())) [\(category)] \(redacted)\n"
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 rotateIfNeeded(adding: line.utf8.count)
@@ -85,10 +86,9 @@ public final class ErrorLog: @unchecked Sendable {
     }
 
 
-    public static func redact(_ text: String) -> String {
-        var result = text
+    private static let redactionRules: [(NSRegularExpression, String)] = {
         let secretKey = #"[A-Za-z_]*(?:password|passwd|pwd|secret|token)"#
-        let rules: [(String, String)] = [
+        let raw: [(String, String)] = [
             (#"\?[^\s"'<>]*"#, "?…"),
             (#"(?i)("[A-Za-z_]*(?:password|passwd|pwd|secret|token|authorization|cookie)[A-Za-z_]*"\s*:\s*)"[^"]*""#, #"$1"***""#),
             (#"(?i)\b(Bearer|Token)\s+[A-Za-z0-9._\-]+"#, "$1 ***"),
@@ -98,8 +98,17 @@ public final class ErrorLog: @unchecked Sendable {
             (#"(?i)\bJSESSIONID=[^\s;,]+"#, "JSESSIONID=***"),
             (#"\d(?:[ -]?\d){7,}"#, "‹数字›"),
         ]
-        for (pattern, template) in rules {
-            result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        return raw.compactMap { pattern, template in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (regex, template)
+        }
+    }()
+
+    public static func redact(_ text: String) -> String {
+        var result = text
+        for (regex, template) in redactionRules {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
         }
         return result
     }

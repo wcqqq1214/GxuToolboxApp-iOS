@@ -120,8 +120,18 @@ public struct CampusCalendarRepository: Sendable {
     }
 
     public func current() async -> CampusCalendar {
-        guard let cached = try? await readCache() else { return CampusCalendarFile.fallback.resolved(updatedAt: nil) }
-        return cached.file.resolved(updatedAt: cached.updatedAt)
+        (try? await database.writer.read { Self.current(in: $0) }) ?? CampusCalendarFile.fallback.resolved(updatedAt: nil)
+    }
+
+    static func current(in db: Database) -> CampusCalendar {
+        guard let row = try? Row.fetchOne(db, sql: "SELECT json, updatedAt FROM campus_calendar WHERE id = 1") else {
+            return CampusCalendarFile.fallback.resolved(updatedAt: nil)
+        }
+        let data: Data = row["json"]
+        guard let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data) else {
+            return CampusCalendarFile.fallback.resolved(updatedAt: nil)
+        }
+        return file.resolved(updatedAt: Date(timeIntervalSince1970: row["updatedAt"]))
     }
 
     @discardableResult
@@ -205,8 +215,9 @@ public enum CalendarOverlay {
         var result = occurrences.filter { item in
             !restDates.contains(item.date) && !(item.course.isCustom && workDates.contains(item.date))
         }
+        let byDate = Dictionary(grouping: occurrences, by: \.date)
         for rule in rules {
-            for source in occurrences where source.date == rule.rest {
+            for source in byDate[rule.rest] ?? [] {
                 guard let moved = makeup(source, to: rule.work, term: term) else { continue }
                 result.append(moved)
             }

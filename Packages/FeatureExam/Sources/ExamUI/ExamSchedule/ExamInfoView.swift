@@ -105,23 +105,21 @@ private struct ExamRow: View {
     }
 
     var body: some View {
+        let summary = item.displaySummary()
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(item.exam.course).font(.headline)
                 Spacer()
-                if item.status != .past, let badge { badge.font(.subheadline.bold()) }
+                if item.status != .past, let countdown = summary.urgentCountdown {
+                    Text(countdown).foregroundStyle(.red).font(.subheadline.bold())
+                }
             }
-            Text(item.timeLine()).font(.subheadline)
+            Text(summary.timeLine).font(.subheadline)
             if !detail.isEmpty {
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .opacity(item.status == .past ? 0.6 : 1)
         .padding(.vertical, 2)
-    }
-
-    private var badge: Text? {
-        guard item.isUrgent(), let text = item.countdownText() else { return nil }
-        return Text(text).foregroundStyle(.red)
     }
 }

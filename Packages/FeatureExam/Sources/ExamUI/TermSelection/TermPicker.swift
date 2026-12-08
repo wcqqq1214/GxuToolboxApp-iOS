@@ -1,6 +1,7 @@
 import ExamKit
 import GxuDesign
 import GxuFoundation
+import os
 import SwiftUI
 
 struct TermMenu: View {
@@ -69,8 +70,12 @@ func errorSection(_ error: GxuError?, hasData: Bool, updatedAt: Date? = nil, ret
     }
 }
 
-func syncText(_ date: Date) -> String {
+private let syncDateFormatter: OSAllocatedUnfairLock<DateFormatter> = {
     let f = DateFormatter()
     f.dateFormat = "M月d日 HH:mm"
-    return f.string(from: date)
+    return OSAllocatedUnfairLock(uncheckedState: f)
+}()
+
+func syncText(_ date: Date) -> String {
+    syncDateFormatter.withLock { $0.string(from: date) }
 }

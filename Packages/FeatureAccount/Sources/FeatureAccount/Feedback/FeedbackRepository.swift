@@ -14,19 +14,34 @@ public struct FeedbackItem: Decodable, Identifiable, Hashable, Sendable {
     public let adminNote: String?
     public let createdAt: String
     public let updatedAt: String
+    public let createdDate: Date?
 
     private enum CodingKeys: String, CodingKey {
         case id, type, feature, content, status, adminNote, createdAt, updatedAt
         case maskedStudentId = "userId"
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        maskedStudentId = try c.decodeIfPresent(String.self, forKey: .maskedStudentId)
+        type = try c.decode(String.self, forKey: .type)
+        feature = try c.decode(String.self, forKey: .feature)
+        content = try c.decode(String.self, forKey: .content)
+        status = try c.decode(String.self, forKey: .status)
+        adminNote = try c.decodeIfPresent(String.self, forKey: .adminNote)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        createdDate = Self.parse(createdAt)
+    }
+
     public var isReplied: Bool { adminNote?.isEmpty == false }
-    public var createdDate: Date? { Self.parse(createdAt) }
+
+    private static let fractionalISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plainISO = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     static func parse(_ text: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        (try? fractionalISO.parse(text)) ?? (try? plainISO.parse(text))
     }
 }
 

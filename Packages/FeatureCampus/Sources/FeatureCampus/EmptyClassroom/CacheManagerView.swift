@@ -9,6 +9,12 @@ struct CacheManagerView: View {
     @Environment(\.services) private var services
     @State private var confirmClear: ClearKind?
     @State private var usage: (rooms: Int, availability: Int) = (0, 0)
+    @State private var cooldownSeconds = 0
+
+    private struct CooldownKey: Hashable {
+        let running: Bool
+        let startedAt: Date?
+    }
 
     enum ClearKind: Identifiable { case weeks, all; var id: Self { self } }
 
@@ -26,12 +32,20 @@ struct CacheManagerView: View {
             }
             Section("教学周") {
                 ForEach(1...EmptyClassroomConstants.maxWeeks, id: \.self) { week in
-                    WeekCacheRow(model: model, cache: cache, week: week, start: { start(week) })
-                        .swipeActions {
-                            if model.snapshot(week: week) != nil {
-                                Button("删除", role: .destructive) { Task { try? await model.repository?.deleteWeek(year: model.year, term: model.logicalTerm, week: week); await model.cacheChanged(); await loadUsage() } }
-                            }
+                    let snapshot = model.snapshot(week: week)
+                    WeekCacheRow(
+                        week: week,
+                        snapshot: snapshot,
+                        isRunning: cache.isRunning,
+                        runningWeek: runningWeek,
+                        cooldownSeconds: cooldownSeconds,
+                        start: { start(week) }
+                    )
+                    .swipeActions {
+                        if snapshot != nil {
+                            Button("删除", role: .destructive) { Task { try? await model.repository?.deleteWeek(year: model.year, term: model.logicalTerm, week: week); await model.cacheChanged(); await loadUsage() } }
                         }
+                    }
                 }
             }
             if let error = failure { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
@@ -59,7 +73,18 @@ struct CacheManagerView: View {
             }
         } message: { Text(confirmClear == .all ? "已缓存的空闲时段和教室列表都会删除，需要重新缓存才能查询。" : "已缓存的空闲时段会删除，教室列表保留。") }
         .task { await loadUsage() }
+        .task(id: CooldownKey(running: cache.isRunning, startedAt: cache.lastStartedAt)) {
+            cooldownSeconds = Int(cache.remainingCooldown(now: .now).rounded(.up))
+            while cooldownSeconds > 0, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                cooldownSeconds = Int(cache.remainingCooldown(now: .now).rounded(.up))
+            }
+        }
         .onChange(of: model.cacheRevision) { Task { await loadUsage() } }
+    }
+
+    private var runningWeek: Int? {
+        if case .running(let week, _, _) = cache.state { week } else { nil }
     }
 
     private var failure: String? { if case .failed(let message) = cache.state { message } else { nil } }
@@ -93,42 +118,44 @@ struct CacheManagerView: View {
         self.usage = (usage.roomsBytes, usage.availabilityBytes)
     }
 
-    static func sizeText(_ bytes: Int) -> String {
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowsNonnumericFormatting = false
-        return formatter.string(fromByteCount: Int64(bytes))
+        return formatter
+    }()
+
+    static func sizeText(_ bytes: Int) -> String {
+        byteFormatter.string(fromByteCount: Int64(bytes))
     }
 }
 
 private struct WeekCacheRow: View {
-    @Bindable var model: EmptyClassroomModel
-    let cache: EmptyClassroomCacheController
     let week: Int
+    let snapshot: WeekSnapshot?
+    let isRunning: Bool
+    let runningWeek: Int?
+    let cooldownSeconds: Int
     let start: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let cooldown = cache.remainingCooldown(now: context.date)
-            let snapshot = model.snapshot(week: week)
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("第 \(week) 周").font(.body.weight(.medium))
-                    Text(status(snapshot)).font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if cache.isRunning, case .running(let running, _, _) = cache.state, running == week {
-                    ProgressView()
-                } else {
-                    Button(snapshot?.complete == true ? "更新" : snapshot == nil ? "缓存" : "继续") { start() }
-                        .buttonStyle(.bordered)
-                        .disabled(cache.isRunning || cooldown > 0)
-                        .accessibilityHint(cooldown > 0 ? "冷却中，还需 \(Int(cooldown.rounded(.up))) 秒" : "")
-                }
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("第 \(week) 周").font(.body.weight(.medium))
+                Text(status(snapshot)).font(.footnote).foregroundStyle(.secondary)
             }
-            if cooldown > 0, week == 1 {
-                Text("为减轻教务系统压力，两次缓存之间需间隔 \(Int(EmptyClassroomConstants.cooldown)) 秒，还需 \(Int(cooldown.rounded(.up))) 秒。").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if isRunning, runningWeek == week {
+                ProgressView()
+            } else {
+                Button(snapshot?.complete == true ? "更新" : snapshot == nil ? "缓存" : "继续") { start() }
+                    .buttonStyle(.bordered)
+                    .disabled(isRunning || cooldownSeconds > 0)
+                    .accessibilityHint(cooldownSeconds > 0 ? "冷却中，还需 \(cooldownSeconds) 秒" : "")
             }
+        }
+        if cooldownSeconds > 0, week == 1 {
+            Text("为减轻教务系统压力，两次缓存之间需间隔 \(Int(EmptyClassroomConstants.cooldown)) 秒，还需 \(cooldownSeconds) 秒。").font(.caption).foregroundStyle(.secondary)
         }
     }
 

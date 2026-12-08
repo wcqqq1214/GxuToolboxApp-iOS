@@ -21,7 +21,14 @@ final class ScoreViewModel {
     }
 
     var query: Query
-    private(set) var scores: [Score] = []
+    private(set) var scores: [Score] = [] {
+        didSet { updateGpaCache() }
+    }
+    private(set) var gpaSummary: (resolution: RetakeResolution, result: GpaResult) = (
+        RetakeRule.resolve([]),
+        GpaCalculator.calculate([])
+    )
+    private(set) var countedGroups: [ScoreGroup] = []
     private(set) var lastSyncedAt: Date?
     private(set) var isLoading = false
     private(set) var isQueryReady = false
@@ -100,22 +107,62 @@ final class ScoreViewModel {
         let terms = query.term.map { [$0] } ?? [1, 2]
         var failures: [GxuError] = []
         var succeeded = 0
-        for term in terms {
-            do {
-                let remote = try await api.scores(AcademicTerm(year: query.year, term: term))
-                guard isCurrent() else { return }
-                try await repo.replaceScores(remote, studentId: studentId, year: query.year, term: term)
-                succeeded += 1
-            } catch is CancellationError {
-                return
-            } catch {
-                failures.append(asGxuError(error))
+        if terms.count == 2 {
+            async let first = fetchScores(term: terms[0], year: query.year)
+            async let second = fetchScores(term: terms[1], year: query.year)
+            let outcomes = await [(terms[0], first), (terms[1], second)]
+            for (term, outcome) in outcomes {
+                switch outcome {
+                case .cancelled:
+                    return
+                case .success(let remote):
+                    guard isCurrent() else { return }
+                    do {
+                        try await repo.replaceScores(remote, studentId: studentId, year: query.year, term: term)
+                        succeeded += 1
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        failures.append(asGxuError(error))
+                    }
+                case .failure(let gxuError):
+                    failures.append(gxuError)
+                }
+            }
+        } else {
+            for term in terms {
+                do {
+                    let remote = try await api.scores(AcademicTerm(year: query.year, term: term))
+                    guard isCurrent() else { return }
+                    try await repo.replaceScores(remote, studentId: studentId, year: query.year, term: term)
+                    succeeded += 1
+                } catch is CancellationError {
+                    return
+                } catch {
+                    failures.append(asGxuError(error))
+                }
             }
         }
         guard isCurrent() else { return }
         if succeeded == 0, let first = failures.first { error = first }
         await showCached(studentId: studentId, query: query, isCurrent: isCurrent)
         await loadPending(studentId: studentId, query: query, isCurrent: isCurrent)
+    }
+
+    private enum FetchOutcome {
+        case success([Score])
+        case failure(GxuError)
+        case cancelled
+    }
+
+    private func fetchScores(term: Int, year: Int) async -> FetchOutcome {
+        do {
+            return .success(try await api.scores(AcademicTerm(year: year, term: term)))
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failure(asGxuError(error))
+        }
     }
 
     private func loadPending(studentId: String, query: Query, isCurrent: () -> Bool) async {
@@ -167,8 +214,9 @@ final class ScoreViewModel {
         }
     }
 
-    var gpaSummary: (resolution: RetakeResolution, result: GpaResult) {
+    private func updateGpaCache() {
         let resolution = RetakeRule.resolve(scores)
-        return (resolution, GpaCalculator.calculate(resolution.counted))
+        gpaSummary = (resolution, GpaCalculator.calculate(resolution.counted))
+        countedGroups = ScoreGroup.group(resolution.counted)
     }
 }

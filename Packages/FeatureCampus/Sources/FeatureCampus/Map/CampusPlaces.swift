@@ -34,15 +34,21 @@ public enum CampusPlaces {
         return file.places
     }()
 
-    public static var types: [String] {
+    public static let types: [String] = {
         var seen = Set<String>()
         return all.map(\.type).filter { seen.insert($0).inserted }
+    }()
+
+    private static let strongRules: [(place: CampusPlace, regex: NSRegularExpression)] = all.compactMap { place in
+        guard let pattern = place.pattern, let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return (place, regex)
     }
 
     public static func parse(_ raw: String) -> CampusPlace? {
         let text = raw.replacing(/\s+/, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if let place = all.first(where: { $0.matchesStrongRule(text) }) { return place }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        if let match = strongRules.first(where: { $0.regex.firstMatch(in: text, range: range) != nil }) { return match.place }
         if let place = all.first(where: { text.contains($0.fullName) || text.contains($0.name) }) { return place }
         var best: CampusPlace?
         var bestLength = 0

@@ -58,6 +58,12 @@ final class OAFilesModel {
         await load(OAFilesAPI(session: oa), reset: false)
     }
 
+    func loadMore() async {
+        guard account == services.accounts.savedUsername(.oa) else { await reload(); return }
+        guard hasMore, !isLoading, let oa = services.accounts.oa else { return }
+        await load(OAFilesAPI(session: oa), reset: false)
+    }
+
     private func load(_ api: OAFilesAPI, reset: Bool) async {
         let requestRevision = listRevision
         let requestAccount = account
@@ -66,9 +72,24 @@ final class OAFilesModel {
         do {
             let result = try await api.list(page: page, typeId: typeId, keyword: keyword)
             guard requestRevision == listRevision, requestAccount == services.accounts.savedUsername(.oa) else { return }
-            rows = reset ? result.rows : rows + result.rows.filter { new in !rows.contains { $0.id == new.id } }
-            if let requestAccount {
-                for index in rows.indices where readIDs[requestAccount, default: []].contains(rows[index].id) { rows[index].isRead = true }
+            let readSet = requestAccount.flatMap { readIDs[$0] }
+            if reset {
+                var fresh = result.rows
+                if let readSet, !readSet.isEmpty {
+                    for index in fresh.indices where readSet.contains(fresh[index].id) {
+                        fresh[index].isRead = true
+                    }
+                }
+                rows = fresh
+            } else {
+                var seen = Set(rows.map(\.id))
+                var added = result.rows.filter { seen.insert($0.id).inserted }
+                if let readSet, !readSet.isEmpty {
+                    for index in added.indices where readSet.contains(added[index].id) {
+                        added[index].isRead = true
+                    }
+                }
+                rows.append(contentsOf: added)
             }
             hasMore = result.hasNext
             page += 1

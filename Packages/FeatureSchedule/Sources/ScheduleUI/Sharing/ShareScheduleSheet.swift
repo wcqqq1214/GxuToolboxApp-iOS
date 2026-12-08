@@ -45,7 +45,12 @@ struct ShareScheduleContent: View {
                 }
             }
         }
-        .task(id: week) { render() }
+        .task(id: week) {
+            rendered = nil
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            render()
+        }
     }
 
     @MainActor
@@ -126,7 +131,7 @@ struct ShareableWeek: View {
             .padding(.vertical, GxuDesign.Spacing.m)
 
             WeekHeader(week: week, termCalendar: model.termCalendar, makeupDays: model.makeupDays(inWeek: week))
-            WeekBody(week: week, model: model, onSelect: { _ in })
+            WeekBody(week: week, model: model, onSelect: { _ in }, showsNowLine: false)
 
             Text("西大工具箱")
                 .font(.caption2)

@@ -2,7 +2,7 @@ import GxuDesign
 import ScheduleKit
 import SwiftUI
 
-struct DayRun: Identifiable {
+struct DayRun: Identifiable, Sendable {
     let blocks: [DayBlock]
     var id: String { "\(blocks[0].id)+\(blocks.count)" }
     var firstWeekday: Int { blocks[0].weekday }

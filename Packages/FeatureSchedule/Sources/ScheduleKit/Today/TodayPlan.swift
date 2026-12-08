@@ -49,7 +49,8 @@ public struct TodayPlan: Sendable, Equatable {
             phase = .inTerm
         }
 
-        let resolved = ConflictResolver.resolve(occurrences, choices: choices)
+        let relevant = occurrences.filter { $0.date == today || $0.date == tomorrowDate }
+        let resolved = ConflictResolver.resolve(relevant, choices: choices)
         let courses = resolved.filter { $0.date == today }
         let tomorrow = resolved.filter { $0.date == tomorrowDate }
 

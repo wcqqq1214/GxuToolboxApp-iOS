@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 
@@ -12,14 +13,39 @@ public struct CourseTint: Sendable {
             RGB(r: r + (other.r - r) * amount, g: g + (other.g - g) * amount, b: b + (other.b - b) * amount)
         }
         var hsb: (h: Double, s: Double, b: Double) {
-            var (h, sat, br): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
-            uiColor.getHue(&h, saturation: &sat, brightness: &br, alpha: nil)
-            return (Double(h), Double(sat), Double(br))
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let delta = maxC - minC
+            let sat = maxC > 0 ? delta / maxC : 0
+            let hue: Double
+            if delta == 0 {
+                hue = 0
+            } else if maxC == r {
+                let raw = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+                hue = (raw < 0 ? raw + 6 : raw) / 6
+            } else if maxC == g {
+                hue = ((b - r) / delta + 2) / 6
+            } else {
+                hue = ((r - g) / delta + 4) / 6
+            }
+            return (hue, sat, maxC)
         }
         init(h: Double, s: Double, b: Double) {
-            var (r, g, bl): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
-            UIColor(hue: h, saturation: s, brightness: b, alpha: 1).getRed(&r, green: &g, blue: &bl, alpha: nil)
-            self.init(r: Double(r), g: Double(g), b: Double(bl))
+            let c = b * s
+            let wrapped = h - floor(h)
+            let h6 = wrapped * 6
+            let x = c * (1 - abs(h6.truncatingRemainder(dividingBy: 2) - 1))
+            let m = b - c
+            let (r1, g1, b1): (Double, Double, Double)
+            switch Int(h6) {
+            case 0: (r1, g1, b1) = (c, x, 0)
+            case 1: (r1, g1, b1) = (x, c, 0)
+            case 2: (r1, g1, b1) = (0, c, x)
+            case 3: (r1, g1, b1) = (0, x, c)
+            case 4: (r1, g1, b1) = (x, 0, c)
+            default: (r1, g1, b1) = (c, 0, x)
+            }
+            self.init(r: r1 + m, g: g1 + m, b: b1 + m)
         }
         public var luminance: Double {
             func lin(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
@@ -45,7 +71,22 @@ public struct CourseTint: Sendable {
     private static let white = RGB(r: 1, g: 1, b: 1)
     private static let black = RGB(r: 0, g: 0, b: 0)
 
+    private struct CachedTint: Sendable {
+        let light: Resolved
+        let dark: Resolved
+        let fill: Color
+        let text: Color
+        let marker: Color
+    }
+
+    private static let cache = OSAllocatedUnfairLock(initialState: [UInt32: CachedTint]())
+
     public func resolved(dark: Bool) -> Resolved {
+        let entry = cachedEntry()
+        return dark ? entry.dark : entry.light
+    }
+
+    private func computeResolved(dark: Bool) -> Resolved {
         let base = RGB(hex: hex)
         if dark { return resolvedDark(base) }
         var fillAmount = 0.55
@@ -90,13 +131,32 @@ public struct CourseTint: Sendable {
 
     static let minimumContrast = 4.5
 
-    private func dynamic(_ keyPath: KeyPath<Resolved, RGB>) -> Color {
-        let light = resolved(dark: false)[keyPath: keyPath].uiColor
-        let dark = resolved(dark: true)[keyPath: keyPath].uiColor
-        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+    private static func dynamicColor(_ light: RGB, _ dark: RGB) -> Color {
+        let lightColor = light.uiColor
+        let darkColor = dark.uiColor
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? darkColor : lightColor })
     }
 
-    public var fill: Color { dynamic(\.fill) }
-    public var text: Color { dynamic(\.text) }
-    public var marker: Color { dynamic(\.marker) }
+    private func cachedEntry() -> CachedTint {
+        if let hit = Self.cache.withLock({ $0[hex] }) { return hit }
+        let light = computeResolved(dark: false)
+        let dark = computeResolved(dark: true)
+        let built = CachedTint(
+            light: light,
+            dark: dark,
+            fill: Self.dynamicColor(light.fill, dark.fill),
+            text: Self.dynamicColor(light.text, dark.text),
+            marker: Self.dynamicColor(light.marker, dark.marker)
+        )
+        return Self.cache.withLock { state in
+            if let existing = state[hex] { return existing }
+            if state.count >= 512 { state.removeAll(keepingCapacity: true) }
+            state[hex] = built
+            return built
+        }
+    }
+
+    public var fill: Color { cachedEntry().fill }
+    public var text: Color { cachedEntry().text }
+    public var marker: Color { cachedEntry().marker }
 }

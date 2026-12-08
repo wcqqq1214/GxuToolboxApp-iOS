@@ -91,10 +91,11 @@ public struct ElectiveProgress: Codable, Sendable, Equatable {
 
     public var qualified: Bool? { complete ? isQualified : nil }
 
+    private static let fractionalISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plainISO = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     public var computedDate: Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: computedAt) ?? ISO8601DateFormatter().date(from: computedAt)
+        (try? Self.fractionalISO.parse(computedAt)) ?? (try? Self.plainISO.parse(computedAt))
     }
 
     public func passed(_ item: Requirement) -> Bool? { complete ? item.passed : nil }

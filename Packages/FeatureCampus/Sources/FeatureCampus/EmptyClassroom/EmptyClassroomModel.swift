@@ -22,7 +22,10 @@ final class EmptyClassroomModel {
         didSet { if mode != oldValue { persist() } }
     }
     private(set) var term: AcademicTerm?
-    private(set) var snapshots: [WeekSnapshot] = []
+    private(set) var snapshots: [WeekSnapshot] = [] {
+        didSet { snapshotsByWeek = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.week, $0) }) }
+    }
+    private var snapshotsByWeek: [Int: WeekSnapshot] = [:]
     private(set) var setupError: String?
     private(set) var hasFinishedSetup = false
     private(set) var cacheRevision = 0
@@ -36,7 +39,10 @@ final class EmptyClassroomModel {
     var keyword = ""
     var sortMode: TimeQuerySortMode = .default
     var sortDirection: TimeQuerySortDirection = .desc
-    private(set) var results: [RoomAvailabilityResult] = []
+    private(set) var results: [RoomAvailabilityResult] = [] {
+        didSet { resultSections = EmptyClassroomLogic.group(results) }
+    }
+    private(set) var resultSections: [(title: String, items: [RoomAvailabilityResult])] = []
     private(set) var totalCount = 0
     private(set) var hasMore = false
     private(set) var isQuerying = false
@@ -61,7 +67,7 @@ final class EmptyClassroomModel {
     }
 
     var cachedWeeks: [Int] { snapshots.map(\.week) }
-    func snapshot(week: Int) -> WeekSnapshot? { snapshots.first { $0.week == week } }
+    func snapshot(week: Int) -> WeekSnapshot? { snapshotsByWeek[week] }
     var year: Int { term?.year ?? 0 }
     var logicalTerm: Int { term?.term ?? 1 }
 
@@ -118,7 +124,7 @@ final class EmptyClassroomModel {
             queryDay = nil
         }
         await reloadCachedDays()
-        if let id = room?.id, (try? await repository.listRooms(inBuilding: room?.building ?? "").contains { $0.id == id }) != true { room = nil }
+        if let id = room?.id, (try? await repository.room(id: id)) == nil { room = nil }
         await loadRoomRuns()
         await runQuery(reset: true)
     }
@@ -262,6 +268,8 @@ final class EmptyClassroomCacheController {
     private var task: Task<Void, Never>?
     private var cancelFlag = CancelFlag()
     private let defaults: UserDefaults
+    @ObservationIgnored private var progressDay = 0
+    @ObservationIgnored private var progressMaxPeriod = 0
     private static let startedAtKey = "emptyClassroom.lastCacheStartedAt"
 
     init(defaults: UserDefaults = .standard) {
@@ -288,6 +296,8 @@ final class EmptyClassroomCacheController {
         let api = EmptyClassroomAPI(backend: services.backend)
         let flag = CancelFlag()
         cancelFlag = flag
+        progressDay = 0
+        progressMaxPeriod = 0
         completedDays = []
         state = .running(week: week, day: 1, period: 0)
         task = Task { [weak self] in
@@ -331,7 +341,13 @@ final class EmptyClassroomCacheController {
 
     private func progress(week: Int, day: Int, period: Int, done: [Int]) {
         guard isRunning else { return }
-        state = .running(week: week, day: day, period: period)
+        if day != progressDay {
+            progressDay = day
+            progressMaxPeriod = period
+        } else {
+            progressMaxPeriod = max(progressMaxPeriod, period)
+        }
+        state = .running(week: week, day: day, period: progressMaxPeriod)
         completedDays = done
     }
 

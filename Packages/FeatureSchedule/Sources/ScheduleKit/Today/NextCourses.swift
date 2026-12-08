@@ -18,6 +18,21 @@ public struct WidgetCourse: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String { "\(name)|\(date)|\(index)|\(room)" }
 
+    public init(
+        name: String, beginTime: String, endTime: String, index: String,
+        teacher: String, room: String, date: String, startsAt: Date, endsAt: Date
+    ) {
+        self.name = name
+        self.beginTime = beginTime
+        self.endTime = endTime
+        self.index = index
+        self.teacher = teacher
+        self.room = room
+        self.date = date
+        self.startsAt = startsAt
+        self.endsAt = endsAt
+    }
+
     public init(_ occurrence: CourseOccurrence, calendar: Calendar) {
         let course = occurrence.course
         name = occurrence.displayName
@@ -45,6 +60,18 @@ public struct NextCourses: Codable, Sendable, Equatable {
     public var nextRefreshAt: Date?
     public var refreshedAt: Date
 
+    public init(
+        state: ScheduleDataState, today: [WidgetCourse], tomorrow: [WidgetCourse],
+        next: WidgetCourse?, nextRefreshAt: Date?, refreshedAt: Date
+    ) {
+        self.state = state
+        self.today = today
+        self.tomorrow = tomorrow
+        self.next = next
+        self.nextRefreshAt = nextRefreshAt
+        self.refreshedAt = refreshedAt
+    }
+
     public static func empty(_ state: ScheduleDataState, now: Date) -> NextCourses {
         NextCourses(state: state, today: [], tomorrow: [], next: nil, nextRefreshAt: nil, refreshedAt: now)
     }
@@ -52,7 +79,8 @@ public struct NextCourses: Codable, Sendable, Equatable {
 
 public enum NextCourseCalculator {
     public static func compute(occurrences: [CourseOccurrence], now: Date, calendar: Calendar = .current) -> NextCourses {
-        let sorted = occurrences.sorted { $0.startsAt < $1.startsAt }
+        let isSorted = zip(occurrences, occurrences.dropFirst()).allSatisfy { $0.startsAt <= $1.startsAt }
+        let sorted = isSorted ? occurrences : occurrences.sorted { $0.startsAt < $1.startsAt }
         let todayStart = calendar.startOfDay(for: now)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
 
@@ -60,7 +88,12 @@ public enum NextCourseCalculator {
         let tomorrow = sorted.filter { $0.date == tomorrowStart }
         let next = sorted.first { $0.startsAt > now }
 
-        let nextBoundary = sorted.flatMap { [$0.startsAt, $0.endsAt] }.filter { $0 > now }.min()?.addingTimeInterval(1)
+        var earliest: Date?
+        for item in sorted {
+            if item.startsAt > now, earliest == nil || item.startsAt < earliest! { earliest = item.startsAt }
+            if item.endsAt > now, earliest == nil || item.endsAt < earliest! { earliest = item.endsAt }
+        }
+        let nextBoundary = earliest?.addingTimeInterval(1)
         let midnight = tomorrowStart.addingTimeInterval(1)
         let refresh = min(nextBoundary ?? .distantFuture, midnight)
 

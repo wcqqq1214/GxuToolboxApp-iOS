@@ -34,11 +34,25 @@ package struct CourseReschedule: Decodable, Sendable {
         }
 
         private static func normalize(_ text: String) -> String {
-            text.replacingOccurrences(of: "[，、]", with: ",", options: .regularExpression)
-                .replacingOccurrences(of: "[－–至]", with: "-", options: .regularExpression)
-                .replacingOccurrences(of: "（", with: "(")
-                .replacingOccurrences(of: "）", with: ")")
-                .replacingOccurrences(of: "[第周节]", with: "", options: .regularExpression)
+            var out = ""
+            out.reserveCapacity(text.count)
+            for ch in text {
+                switch ch {
+                case "，", "、":
+                    out.append(",")
+                case "－", "–", "至":
+                    out.append("-")
+                case "（":
+                    out.append("(")
+                case "）":
+                    out.append(")")
+                case "第", "周", "节":
+                    continue
+                default:
+                    out.append(ch)
+                }
+            }
+            return out
         }
     }
 

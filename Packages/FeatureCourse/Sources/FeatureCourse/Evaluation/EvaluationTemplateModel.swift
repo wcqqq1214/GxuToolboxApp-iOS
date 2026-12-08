@@ -85,8 +85,9 @@ public struct EvaluationTemplateRepository: Sendable {
 
     public func list(studentId: String) async throws -> [EvaluationTemplate] {
         try await database.writer.read { db in
-            try EvaluationTemplateRecord.filter(Column("studentId") == studentId).order(Column("updatedAt").desc, Column("id").desc)
-                .fetchAll(db).map(Self.template)
+            let decoder = JSONDecoder()
+            return try EvaluationTemplateRecord.filter(Column("studentId") == studentId).order(Column("updatedAt").desc, Column("id").desc)
+                .fetchAll(db).map { Self.template($0, decoder: decoder) }
         }
     }
 
@@ -118,8 +119,8 @@ public struct EvaluationTemplateRepository: Sendable {
         }
     }
 
-    private static func template(_ r: EvaluationTemplateRecord) -> EvaluationTemplate {
-        let answers = ErrorLog.shared.attempt("cache", "解码评教模板失败") { try JSONDecoder().decode([Int].self, from: Data(r.answersJSON.utf8)) } ?? []
+    private static func template(_ r: EvaluationTemplateRecord, decoder: JSONDecoder = JSONDecoder()) -> EvaluationTemplate {
+        let answers = ErrorLog.shared.attempt("cache", "解码评教模板失败") { try decoder.decode([Int].self, from: Data(r.answersJSON.utf8)) } ?? []
         return EvaluationTemplate(id: r.id, name: r.name, answers: answers, comment: r.comment, updatedAt: r.updatedAt)
     }
 }

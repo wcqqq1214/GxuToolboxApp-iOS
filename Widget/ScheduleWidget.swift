@@ -10,22 +10,25 @@ struct ScheduleTimelineEntry: TimelineEntry {
 }
 
 struct ScheduleProvider: TimelineProvider {
-    private func load() -> NextCourses {
-        let store = UserDefaultsSharedStore()
-        return WidgetShared.currentSnapshot(store: store) ?? .empty(.missingSchedule, now: .now)
+    private func load(from store: UserDefaultsSharedStore) -> NextCourses {
+        WidgetShared.currentSnapshot(store: store) ?? .empty(.missingSchedule, now: .now)
     }
 
-    private func hadClassesDay() -> Date? { UserDefaultsSharedStore().value(WidgetShared.hadClassesDayKey) }
+    private func hadClassesDay(from store: UserDefaultsSharedStore) -> Date? {
+        store.value(WidgetShared.hadClassesDayKey)
+    }
 
     func placeholder(in context: Context) -> ScheduleTimelineEntry { ScheduleTimelineEntry(content: .sample) }
 
     func getSnapshot(in context: Context, completion: @escaping (ScheduleTimelineEntry) -> Void) {
         if context.isPreview { return completion(ScheduleTimelineEntry(content: .sample)) }
-        completion(ScheduleTimelineEntry(content: ScheduleTimeline.entry(at: .now, snapshot: load(), hadClassesOn: hadClassesDay())))
+        let store = UserDefaultsSharedStore()
+        completion(ScheduleTimelineEntry(content: ScheduleTimeline.entry(at: .now, snapshot: load(from: store), hadClassesOn: hadClassesDay(from: store))))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleTimelineEntry>) -> Void) {
-        let (entries, reloadAfter) = ScheduleTimeline.entries(snapshot: load(), now: .now, hadClassesOn: hadClassesDay())
+        let store = UserDefaultsSharedStore()
+        let (entries, reloadAfter) = ScheduleTimeline.entries(snapshot: load(from: store), now: .now, hadClassesOn: hadClassesDay(from: store))
         completion(Timeline(entries: entries.map(ScheduleTimelineEntry.init), policy: .after(reloadAfter)))
     }
 }

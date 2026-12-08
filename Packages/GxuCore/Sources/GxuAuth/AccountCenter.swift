@@ -21,7 +21,8 @@ public final class AccountCenter {
 
     public init(credentials: any CredentialStore, jw: JwSessionManager, attendance: AttendanceSession? = nil, unified: UnifiedAuthSession? = nil, oa: OASession? = nil, wjxt: WjxtSession? = nil) {
         self.credentials = credentials
-        self.unifiedUsername = credentials.load(.unified)?.username
+        let loadedUnifiedUsername = credentials.load(.unified)?.username
+        self.unifiedUsername = loadedUnifiedUsername
         self.jw = jw
         self.attendance = attendance
         self.unified = unified
@@ -36,7 +37,7 @@ public final class AccountCenter {
         }
         if attendance?.hasToken == true { states[.attendance] = .authenticated }
         else if attendance != nil, credentials.load(.attendance) != nil { states[.attendance] = .needsRelogin }
-        if unified != nil, credentials.load(.unified) != nil { states[.unified] = .authenticated }
+        if unified != nil, loadedUnifiedUsername != nil { states[.unified] = .authenticated }
         if oa != nil, credentials.load(.oa) != nil { states[.oa] = .authenticated }
         self.states = states
         attendance?.setObserver { [weak self] state in

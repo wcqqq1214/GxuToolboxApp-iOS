@@ -84,8 +84,9 @@ public struct OAFilesAPI: Sendable {
     private static func day(_ text: String) -> String { String(text.prefix(10)) }
 
     private static func object(_ data: Data) throws -> [String: Any] {
-        if let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { return dict }
-        if let array = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]], let first = array.first { return first }
+        let parsed = try? JSONSerialization.jsonObject(with: data)
+        if let dict = parsed as? [String: Any] { return dict }
+        if let array = parsed as? [[String: Any]], let first = array.first { return first }
         throw GxuError.decoding("OA 响应格式不符")
     }
 

@@ -116,6 +116,11 @@ final class FeedbackListModel {
         await load(reset: false)
     }
 
+    func loadMore() async {
+        guard hasMore, !isLoading else { return }
+        await load(reset: false)
+    }
+
     private func load(reset: Bool) async {
         guard !needsLogin else { return }
         let studentId = accountID
@@ -131,7 +136,13 @@ final class FeedbackListModel {
                 fetched = try await repository.publicList(page: page)
             }
             guard requestRevision == listRevision, studentId == accountID else { return }
-            if reset { items = fetched.items } else { items += fetched.items.filter { new in !items.contains { $0.id == new.id } } }
+            if reset {
+                items = fetched.items
+            } else {
+                var seen = Set(items.map(\.id))
+                let appended = fetched.items.filter { seen.insert($0.id).inserted }
+                items.append(contentsOf: appended)
+            }
             hasMore = page < fetched.totalPages
             page += 1
             error = nil

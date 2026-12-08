@@ -228,7 +228,18 @@ private struct BackgroundSettings: View {
             }
             .alert("无法读取背景图", isPresented: $imageError) { Button("好", role: .cancel) {} }
         if theme.backgroundImage != nil {
-            Slider(value: $theme.backgroundMask, in: 0...1, step: 0.01) { Text("背景蒙版透明度") }
+            Slider(
+                value: Binding(
+                    get: { theme.backgroundMask },
+                    set: { theme.setBackgroundMask($0, persist: false) }
+                ),
+                in: 0...1,
+                step: 0.01
+            ) {
+                Text("背景蒙版透明度")
+            } onEditingChanged: { editing in
+                if !editing { theme.persistBackgroundMask() }
+            }
             Button("重置背景", role: .destructive) {
                 selection = nil
                 theme.backgroundImage = nil

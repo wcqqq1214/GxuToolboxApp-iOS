@@ -41,9 +41,10 @@ struct HolidayEntry: Equatable, Identifiable {
 
     var id: String { "\(holiday.title)@\(holiday.from)" }
 
+    private static let gregorian = Calendar(identifier: .gregorian)
+
     var rangeText: String {
-        let cal = Calendar(identifier: .gregorian)
-        return from == to ? DayText.monthDay(from, calendar: cal) : "\(DayText.monthDay(from, calendar: cal))–\(DayText.monthDay(to, calendar: cal))"
+        from == to ? DayText.monthDay(from, calendar: Self.gregorian) : "\(DayText.monthDay(from, calendar: Self.gregorian))–\(DayText.monthDay(to, calendar: Self.gregorian))"
     }
 }
 

@@ -140,7 +140,7 @@ struct TimeQueryView: View {
             }
         } else {
             let range = min(model.startPeriod, model.endPeriod)...max(model.startPeriod, model.endPeriod)
-            ForEach(EmptyClassroomLogic.group(model.results), id: \.title) { group in
+            ForEach(model.resultSections, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.items) { result in
                         RoomResultRow(result: result, range: range)

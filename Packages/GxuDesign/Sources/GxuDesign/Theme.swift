@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import UIKit
 
 public enum AppearanceMode: String, CaseIterable, Sendable, Identifiable {
     case system, light, dark
@@ -41,11 +42,23 @@ public final class GxuTheme {
 
     public var accentHex: UInt32 { didSet { defaults.set(Int(accentHex), forKey: Keys.accent) } }
     public var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) } }
-    public var backgroundImage: Data? { didSet { defaults.set(backgroundImage, forKey: Keys.backgroundImage) } }
-    public var backgroundMask: Double { didSet { defaults.set(backgroundMask, forKey: Keys.backgroundMask) } }
+    public var backgroundImage: Data? {
+        didSet {
+            backgroundUIImage = backgroundImage.flatMap(UIImage.init(data:))
+            persistBackgroundImage(backgroundImage)
+        }
+    }
+    public private(set) var backgroundUIImage: UIImage?
+    public var backgroundMask: Double {
+        didSet {
+            if persistsMaskOnSet { defaults.set(backgroundMask, forKey: Keys.backgroundMask) }
+        }
+    }
     public var accent: Color { Color(hex: accentHex) }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let backgroundFileURL: URL?
+    @ObservationIgnored private var persistsMaskOnSet = true
 
     private enum Keys {
         static let accent = "gxu.theme.accentHex"
@@ -56,14 +69,63 @@ public final class GxuTheme {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let usesFileStorage = defaults === UserDefaults.standard
+        let fileURL: URL? = usesFileStorage
+            ? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "gxu-theme-background.jpg")
+            : nil
+        self.backgroundFileURL = fileURL
         let stored = defaults.object(forKey: Keys.accent) as? Int
         accentHex = stored.map { UInt32(truncatingIfNeeded: $0) } ?? Self.defaultAccentHex
-        backgroundImage = defaults.data(forKey: Keys.backgroundImage)
+        let initialImage: Data?
+        if let fileURL {
+            if let legacy = defaults.data(forKey: Keys.backgroundImage) {
+                Self.writeBackgroundFile(legacy, to: fileURL)
+                defaults.removeObject(forKey: Keys.backgroundImage)
+                initialImage = legacy
+            } else {
+                initialImage = try? Data(contentsOf: fileURL)
+            }
+        } else {
+            initialImage = defaults.data(forKey: Keys.backgroundImage)
+        }
+        backgroundImage = initialImage
+        backgroundUIImage = initialImage.flatMap(UIImage.init(data:))
         backgroundMask = defaults.object(forKey: Keys.backgroundMask) as? Double ?? 0.65
         appearance = defaults.string(forKey: Keys.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
     }
 
+    public func setBackgroundMask(_ value: Double, persist: Bool) {
+        persistsMaskOnSet = persist
+        backgroundMask = value
+        persistsMaskOnSet = true
+    }
+
+    public func persistBackgroundMask() {
+        defaults.set(backgroundMask, forKey: Keys.backgroundMask)
+    }
+
     public func resetAccent() { accentHex = Self.defaultAccentHex }
+
+    private func persistBackgroundImage(_ data: Data?) {
+        guard let backgroundFileURL else {
+            defaults.set(data, forKey: Keys.backgroundImage)
+            return
+        }
+        if defaults.object(forKey: Keys.backgroundImage) != nil {
+            defaults.removeObject(forKey: Keys.backgroundImage)
+        }
+        Self.writeBackgroundFile(data, to: backgroundFileURL)
+    }
+
+    private static func writeBackgroundFile(_ data: Data?, to url: URL) {
+        let fm = FileManager.default
+        guard let data else {
+            try? fm.removeItem(at: url)
+            return
+        }
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
 }
 
 public extension View {
@@ -82,7 +144,7 @@ private struct PageBackgroundModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        let page = content.scrollContentBackground(theme?.backgroundImage == nil ? .automatic : .hidden)
+        let page = content.scrollContentBackground(theme?.backgroundUIImage == nil ? .automatic : .hidden)
         if inNavigation {
             page.containerBackground(for: .navigation) { background }
         } else {
@@ -93,7 +155,7 @@ private struct PageBackgroundModifier: ViewModifier {
     @ViewBuilder
     private var background: some View {
         Color(.systemGroupedBackground)
-        if let theme, let data = theme.backgroundImage, let image = UIImage(data: data) {
+        if let theme, let image = theme.backgroundUIImage {
             GeometryReader { geometry in
                 Image(uiImage: image)
                     .resizable()

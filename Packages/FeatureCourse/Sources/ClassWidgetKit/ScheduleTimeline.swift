@@ -39,8 +39,12 @@ public enum ScheduleTimeline {
 
     public static func entry(at date: Date, snapshot: NextCourses, calendar: Calendar = .current, hadClassesOn: Date? = nil) -> ScheduleWidgetEntry {
         guard snapshot.state == .ready else { return ScheduleWidgetEntry(date: date, phase: .unavailable(snapshot.state)) }
+        return entry(at: date, all: uniqueCourses(snapshot), snapshot: snapshot, calendar: calendar, hadClassesOn: hadClassesOn)
+    }
 
-        let all = uniqueCourses(snapshot)
+    private static func entry(
+        at date: Date, all: [WidgetCourse], snapshot: NextCourses, calendar: Calendar, hadClassesOn: Date?
+    ) -> ScheduleWidgetEntry {
         let day = calendar.startOfDay(for: date)
         let nextDay = calendar.date(byAdding: .day, value: 1, to: day) ?? day
 
@@ -68,8 +72,12 @@ public enum ScheduleTimeline {
     public static func entries(
         snapshot: NextCourses, now: Date, calendar: Calendar = .current, hadClassesOn: Date? = nil
     ) -> (entries: [ScheduleWidgetEntry], reloadAfter: Date) {
+        guard snapshot.state == .ready else {
+            return ([ScheduleWidgetEntry(date: now, phase: .unavailable(snapshot.state))], now)
+        }
+        let all = uniqueCourses(snapshot)
         var boundaries = Set<Date>()
-        for course in uniqueCourses(snapshot) {
+        for course in all {
             if course.startsAt > now { boundaries.insert(course.startsAt) }
             if course.endsAt > now { boundaries.insert(course.endsAt) }
         }
@@ -78,7 +86,7 @@ public enum ScheduleTimeline {
             if let midnight = calendar.date(byAdding: .day, value: offset, to: base), midnight > now { boundaries.insert(midnight) }
         }
         let dates = [now] + boundaries.sorted().prefix(maxEntries - 1)
-        let entries = dates.map { entry(at: $0, snapshot: snapshot, calendar: calendar, hadClassesOn: hadClassesOn) }
+        let entries = dates.map { entry(at: $0, all: all, snapshot: snapshot, calendar: calendar, hadClassesOn: hadClassesOn) }
         return (entries, dates.last ?? now)
     }
 

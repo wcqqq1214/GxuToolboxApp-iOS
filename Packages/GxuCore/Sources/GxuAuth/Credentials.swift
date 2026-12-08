@@ -1,5 +1,6 @@
 import Foundation
 import GxuFoundation
+import os
 import Security
 
 public struct Credential: Codable, Sendable, Equatable {
@@ -20,6 +21,7 @@ public protocol CredentialStore: Sendable {
 public final class KeychainCredentialStore: CredentialStore {
     private let service: String
     private let accessGroup: String?
+    private let cache = OSAllocatedUnfairLock(initialState: [AuthSystem: Credential?]())
 
     public init(service: String = "com.gxutool.ios.credentials", accessGroup: String? = GxuConfig.keychainAccessGroup) {
         self.service = service
@@ -37,29 +39,41 @@ public final class KeychainCredentialStore: CredentialStore {
     }
 
     public func load(_ system: AuthSystem) -> Credential? {
+        if let cached = cache.withLock({ $0[system] }) { return cached }
         var query = query(system)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(Credential.self, from: data)
+        let loaded: Credential?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data {
+            loaded = try? JSONDecoder().decode(Credential.self, from: data)
+        } else {
+            loaded = nil
+        }
+        cache.withLock { _ = $0.updateValue(loaded, forKey: system) }
+        return loaded
     }
 
     public func save(_ credential: Credential, for system: AuthSystem) throws {
         let data = try JSONEncoder().encode(credential)
         let status = SecItemUpdate(query(system) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess { return }
+        if status == errSecSuccess {
+            cache.withLock { _ = $0.updateValue(credential, forKey: system) }
+            return
+        }
         guard status == errSecItemNotFound else { throw GxuError.invalidData("无法保存账号（Keychain \(status)）") }
         var add = query(system)
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let addStatus = SecItemAdd(add as CFDictionary, nil)
         guard addStatus == errSecSuccess else { throw GxuError.invalidData("无法保存账号（Keychain \(addStatus)）") }
+        cache.withLock { _ = $0.updateValue(credential, forKey: system) }
     }
 
     public func delete(_ system: AuthSystem) {
         SecItemDelete(query(system) as CFDictionary)
+        cache.withLock { _ = $0.updateValue(nil, forKey: system) }
     }
 }
 

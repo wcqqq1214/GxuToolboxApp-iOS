@@ -21,6 +21,7 @@ public struct SelectedCoursesView: View {
         private var groups: [SelectedCourseGroup] { SelectedCourseGroup.group(model.courses, matching: keyword) }
 
         var body: some View {
+            let groups = self.groups
             List {
                 if let error = model.error {
                     if model.courses.isEmpty {

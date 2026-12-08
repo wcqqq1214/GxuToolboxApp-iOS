@@ -41,6 +41,8 @@ enum AppComposition {
         #if DEBUG
         guard !DemoMode.isEnabled else { return }
         #endif
+        let migratedKey = "gxu.campusCredentialsMigrated.v1"
+        guard !UserDefaults.standard.bool(forKey: migratedKey) else { return }
         let legacyGroup = Bundle.main.object(forInfoDictionaryKey: "GxuKeychainAccessGroup") as? String
         let legacyCampus = KeychainCredentialStore(accessGroup: legacyGroup.flatMap { $0.isEmpty ? nil : $0 })
         let campus = campusCredentials
@@ -48,6 +50,7 @@ enum AppComposition {
             try? campus.save(legacy, for: .campusNetwork)
         }
         legacyCampus.delete(.campusNetwork)
+        UserDefaults.standard.set(true, forKey: migratedKey)
     }
 
     static func live() async throws -> AppServices {
