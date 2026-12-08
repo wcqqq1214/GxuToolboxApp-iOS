@@ -23,5 +23,10 @@ if [ "$#" -eq 0 ]; then
   echo "==> test sync-fixtures"
   python3 scripts/tests/test_sync_fixtures.py
   python3 scripts/sync-fixtures.py
+  echo "==> lint"
+  python3 scripts/lint-no-comments.py
+  python3 scripts/lint-repo-rules.py
+  python3 scripts/tests/test_lint_no_comments.py
+  python3 scripts/tests/test_lint_repo_rules.py
 fi
 echo "TEST OK"

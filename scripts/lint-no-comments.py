@@ -22,16 +22,36 @@ SWIFT_TOOLS_VERSION = re.compile(rb"// swift-tools-version: [0-9]+\.[0-9]+(?:\.[
 SHEBANG = re.compile(rb"#![ \t]*/[^\s]+(?:[ \t]+[^\r\n]+)?")
 
 
+def resolve_swift():
+    configured = os.environ.get("DEVELOPER_DIR")
+    candidates = [configured] if configured else []
+    candidates.extend(["/Applications/Xcode.app/Contents/Developer", "/Applications/Xcode-beta.app/Contents/Developer"])
+    if not configured:
+        swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
+        if (swift.parent.parent / "lib/swift/host/SwiftParser.swiftmodule").exists():
+            return swift, os.environ.copy()
+    for developer_dir in candidates:
+        if not developer_dir or not Path(developer_dir).is_dir():
+            continue
+        env = os.environ.copy()
+        env["DEVELOPER_DIR"] = developer_dir
+        swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True, env=env).strip())
+        if (swift.parent.parent / "lib/swift/host/SwiftParser.swiftmodule").exists():
+            return swift, env
+    swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
+    return swift, os.environ.copy()
+
+
 def swift_comments(paths):
     if not paths:
         return {}
-    swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
+    swift, env = resolve_swift()
     host = swift.parent.parent / "lib/swift/host"
     scanner = Path(__file__).with_name("lint-swift-comments.swift").resolve()
     return json.loads(subprocess.check_output([
         str(swift), "-I", str(host), "-L", str(host), "-Xlinker", "-rpath", "-Xlinker", str(host),
         str(scanner), *paths,
-    ]))
+    ], env=env))
 
 
 def syntax_comments(parser, source):

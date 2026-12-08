@@ -131,12 +131,23 @@ public struct GlassButton: View {
     @Environment(\.isEnabled) private var isEnabled
 
     public init(
-        _ title: LocalizedStringKey? = nil, systemImage: String, accessibilityLabel: LocalizedStringKey? = nil,
+        _ title: LocalizedStringKey, systemImage: String, accessibilityLabel: LocalizedStringKey? = nil,
         prominent: Bool = false, action: @escaping () -> Void
     ) {
         self.title = title
         self.systemImage = systemImage
-        self.accessibilityLabel = accessibilityLabel ?? title ?? ""
+        self.accessibilityLabel = accessibilityLabel ?? title
+        self.prominent = prominent
+        self.action = action
+    }
+
+    public init(
+        systemImage: String, accessibilityLabel: LocalizedStringKey,
+        prominent: Bool = false, action: @escaping () -> Void
+    ) {
+        self.title = nil
+        self.systemImage = systemImage
+        self.accessibilityLabel = accessibilityLabel
         self.prominent = prominent
         self.action = action
     }

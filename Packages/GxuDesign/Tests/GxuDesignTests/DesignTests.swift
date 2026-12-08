@@ -37,4 +37,11 @@ struct ThemeTests {
         reloaded.resetAccent()
         #expect(GxuTheme(defaults: defaults).accentHex == GxuTheme.defaultAccentHex)
     }
+
+    @Test func glassButtonOverloadsCompileAndPreserveBody() {
+        let titled = GlassButton("本周", systemImage: "arrow.uturn.backward", prominent: true) {}
+        let iconOnly = GlassButton(systemImage: "chevron.left", accessibilityLabel: "上一周") {}
+        _ = titled.body
+        _ = iconOnly.body
+    }
 }
