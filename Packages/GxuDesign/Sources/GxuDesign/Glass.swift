@@ -1,21 +1,41 @@
 import SwiftUI
 
-
 public extension View {
+    @ViewBuilder
     func gxuGlass<S: InsettableShape>(in shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
-        modifier(GlassModifier(shape: shape, tint: tint, interactive: interactive))
+        if GxuDesign.useModernGlass, #available(iOS 26, *) {
+            let base = tint.map { Glass.regular.tint($0) } ?? .regular
+            glassEffect(interactive ? base.interactive() : base, in: shape)
+        } else {
+            background {
+                shape.fill(.regularMaterial)
+                if let tint { shape.fill(tint.opacity(0.35)) }
+            }
+            .overlay { shape.strokeBorder(.separator.opacity(0.6), lineWidth: 0.5) }
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+        }
     }
 
     func gxuGlass(tint: Color? = nil, interactive: Bool = false) -> some View {
         gxuGlass(in: Capsule(), tint: tint, interactive: interactive)
     }
 
+    @ViewBuilder
     func gxuGlassID(_ id: some Hashable & Sendable, in namespace: Namespace.ID) -> some View {
-        modifier(GlassIDModifier(id: id, namespace: namespace))
+        if GxuDesign.useModernGlass, #available(iOS 26, *) {
+            glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
     }
 
+    @ViewBuilder
     func gxuTabBarFixed() -> some View {
-        modifier(TabBarFixedModifier())
+        if GxuDesign.useModernGlass, #available(iOS 26, *) {
+            tabBarMinimizeBehavior(.never)
+        } else {
+            self
+        }
     }
 
     func gxuHidesTabChrome() -> some View {
@@ -26,8 +46,17 @@ public extension View {
         modifier(LegacyAccessoryInsetModifier())
     }
 
+    @ViewBuilder
     func gxuTabAccessory<Accessory: View>(isEnabled: Bool = true, @ViewBuilder _ accessory: () -> Accessory) -> some View {
-        modifier(TabAccessoryModifier(isEnabled: isEnabled, accessory: accessory()))
+        if GxuDesign.useModernGlass, #available(iOS 26.1, *) {
+            tabViewBottomAccessory(isEnabled: isEnabled) { AccessoryHost(content: accessory()) }
+        } else if GxuDesign.useModernGlass, #available(iOS 26, *) {
+            tabViewBottomAccessory {
+                if isEnabled { AccessoryHost(content: accessory()) }
+            }
+        } else {
+            environment(\.gxuLegacyAccessory, isEnabled ? AnyView(accessory()) : nil)
+        }
     }
 }
 
@@ -37,73 +66,6 @@ extension EnvironmentValues {
     @Entry public var gxuAccessoryHeight: CGFloat = 0
 
     @Entry public var gxuAccessoryCompact: Bool = false
-}
-
-private struct GlassModifier<S: InsettableShape>: ViewModifier {
-    let shape: S
-    let tint: Color?
-    let interactive: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if GxuDesign.useModernGlass, #available(iOS 26, *) {
-            content.glassEffect(glassStyle, in: shape)
-        } else {
-            content
-                .background {
-                    shape.fill(.regularMaterial)
-                    if let tint { shape.fill(tint.opacity(0.35)) }
-                }
-                .overlay { shape.strokeBorder(.separator.opacity(0.6), lineWidth: 0.5) }
-                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-        }
-    }
-
-    @available(iOS 26, *)
-    private var glassStyle: Glass {
-        var glass = Glass.regular
-        if let tint { glass = glass.tint(tint) }
-        if interactive { glass = glass.interactive() }
-        return glass
-    }
-}
-
-private struct GlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
-    let id: ID
-    let namespace: Namespace.ID
-
-    func body(content: Content) -> some View {
-        if GxuDesign.useModernGlass, #available(iOS 26, *) {
-            content.glassEffectID(id, in: namespace)
-        } else {
-            content
-        }
-    }
-}
-
-private struct TabBarFixedModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if GxuDesign.useModernGlass, #available(iOS 26, *) {
-            content.tabBarMinimizeBehavior(.never)
-        } else {
-            content
-        }
-    }
-}
-
-private struct TabAccessoryModifier<Accessory: View>: ViewModifier {
-    let isEnabled: Bool
-    let accessory: Accessory
-
-    func body(content: Content) -> some View {
-        if GxuDesign.useModernGlass, #available(iOS 26.1, *) {
-            content.tabViewBottomAccessory(isEnabled: isEnabled) { AccessoryHost(content: accessory) }
-        } else if GxuDesign.useModernGlass, #available(iOS 26, *) {
-            content.tabViewBottomAccessory { AccessoryHost(content: isEnabled ? accessory : nil) }
-        } else {
-            content.environment(\.gxuLegacyAccessory, isEnabled ? AnyView(accessory) : nil)
-        }
-    }
 }
 
 private struct HidesTabChromeKey: PreferenceKey {
@@ -134,11 +96,11 @@ private struct LegacyAccessoryInsetModifier: ViewModifier {
 
 @available(iOS 26, *)
 private struct AccessoryHost<Content: View>: View {
-    let content: Content?
+    let content: Content
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
-        if let content { content.environment(\.gxuAccessoryCompact, placement == .inline) }
+        content.environment(\.gxuAccessoryCompact, placement == .inline)
     }
 }
 
@@ -191,7 +153,7 @@ public struct GlassButton: View {
             }
             .font(.body.weight(.medium))
             .frame(minHeight: 44)
-            .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .foregroundStyle(prominent ? .white : Color.primary)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

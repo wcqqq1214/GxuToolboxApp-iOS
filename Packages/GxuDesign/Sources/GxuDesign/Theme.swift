@@ -69,24 +69,19 @@ public final class GxuTheme {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let usesFileStorage = defaults === UserDefaults.standard
-        let fileURL: URL? = usesFileStorage
+        let fileURL = defaults === UserDefaults.standard
             ? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "gxu-theme-background.jpg")
             : nil
         self.backgroundFileURL = fileURL
-        let stored = defaults.object(forKey: Keys.accent) as? Int
-        accentHex = stored.map { UInt32(truncatingIfNeeded: $0) } ?? Self.defaultAccentHex
-        let initialImage: Data?
+        accentHex = (defaults.object(forKey: Keys.accent) as? Int).map { UInt32(truncatingIfNeeded: $0) } ?? Self.defaultAccentHex
+        var initialImage = defaults.data(forKey: Keys.backgroundImage)
         if let fileURL {
-            if let legacy = defaults.data(forKey: Keys.backgroundImage) {
+            if let legacy = initialImage {
                 Self.writeBackgroundFile(legacy, to: fileURL)
                 defaults.removeObject(forKey: Keys.backgroundImage)
-                initialImage = legacy
             } else {
                 initialImage = try? Data(contentsOf: fileURL)
             }
-        } else {
-            initialImage = defaults.data(forKey: Keys.backgroundImage)
         }
         backgroundImage = initialImage
         backgroundUIImage = initialImage.flatMap(UIImage.init(data:))
@@ -111,9 +106,7 @@ public final class GxuTheme {
             defaults.set(data, forKey: Keys.backgroundImage)
             return
         }
-        if defaults.object(forKey: Keys.backgroundImage) != nil {
-            defaults.removeObject(forKey: Keys.backgroundImage)
-        }
+        defaults.removeObject(forKey: Keys.backgroundImage)
         Self.writeBackgroundFile(data, to: backgroundFileURL)
     }
 
@@ -134,7 +127,9 @@ public extension View {
     }
 
     func gxuTheme(_ theme: GxuTheme) -> some View {
-        modifier(ThemeModifier(theme: theme))
+        environment(theme)
+            .tint(theme.accent)
+            .preferredColorScheme(theme.appearance.colorScheme)
     }
 }
 
@@ -170,23 +165,9 @@ private struct PageBackgroundModifier: ViewModifier {
     }
 }
 
-private struct ThemeModifier: ViewModifier {
-    let theme: GxuTheme
-    func body(content: Content) -> some View {
-        content
-            .environment(theme)
-            .tint(theme.accent)
-            .preferredColorScheme(theme.appearance.colorScheme)
-    }
-}
-
 public extension Color {
     init(hex: UInt32) {
-        self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255
-        )
+        let rgb = CourseTint.RGB(hex: hex)
+        self.init(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b)
     }
 }

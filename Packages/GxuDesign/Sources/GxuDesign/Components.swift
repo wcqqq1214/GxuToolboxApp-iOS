@@ -1,5 +1,25 @@
 import SwiftUI
 
+public struct ContentCard<Content: View>: View {
+    private let padding: CGFloat
+    private let content: Content
+
+    public init(padding: CGFloat = GxuDesign.Layout.cardInset, @ViewBuilder content: () -> Content) {
+        self.padding = padding
+        self.content = content()
+    }
+
+    public var body: some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: GxuDesign.Radius.card, style: .continuous)
+            )
+    }
+}
+
 public struct GxuLoadingView: View {
     private let message: LocalizedStringKey
     public init(_ message: LocalizedStringKey = "加载中…") { self.message = message }
@@ -85,7 +105,6 @@ public struct GxuStaleBanner: View {
                     Text("上次更新于 \(updatedAt.formatted(Self.timestampStyle))")
                 }
             }
-            Spacer(minLength: 0)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -94,5 +113,54 @@ public struct GxuStaleBanner: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
         .accessibilityElement(children: .combine)
+    }
+}
+
+public extension View {
+    func gxuSectionHeader(leadingInset: CGFloat = GxuDesign.Layout.cardInset) -> some View {
+        font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, leadingInset)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    func gxuClearListRow(minHeight: CGFloat? = nil) -> some View {
+        frame(minHeight: minHeight).listRowBackground(Color.clear)
+    }
+
+    func gxuToast(_ message: Binding<String?>, duration: Duration = .seconds(2)) -> some View {
+        modifier(GxuToastModifier(message: message, duration: duration))
+    }
+}
+
+private struct GxuToastModifier: ViewModifier {
+    @Binding var message: String?
+    let duration: Duration
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let message {
+                    Text(message)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, GxuDesign.Spacing.l)
+                        .padding(.vertical, GxuDesign.Spacing.m)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.separator))
+                        .padding(.horizontal, GxuDesign.Layout.pageMargin)
+                        .padding(.bottom, GxuDesign.Spacing.xl)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .accessibilityAddTraits(.updatesFrequently)
+                        .task(id: message) {
+                            try? await Task.sleep(for: duration)
+                            if !Task.isCancelled { withAnimation { self.message = nil } }
+                        }
+                }
+            }
+            .animation(.snappy, value: message)
+            .onChange(of: message) { _, new in
+                if let new { AccessibilityNotification.Announcement(new).post() }
+            }
     }
 }
