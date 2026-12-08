@@ -1,116 +1,45 @@
 import GxuAuth
-import GxuDesign
-import GxuFoundation
-import ScheduleKit
 import SwiftUI
 
 struct EngTrainingView: View {
-    @Environment(\.services) private var services
-    @State private var loadedUsername: String?
-    @State private var days: [EngTrainingDay] = []
-    @State private var updating = false
-    @State private var error: GxuError?
-    @State private var loadedOnce = false
-
-    private static let siteURL = URL(string: "http://xlzxms.gxu.edu.cn/api/security-server/dietc/loginsso/student")!
+    private static let config = PracticeScreenConfig(
+        title: "金工实训",
+        demoArg: "-GxuEngDemo",
+        needAccountMessage: "金工实训安排来自工程训练中心，请先在 设置 → 统一认证账号 登录",
+        loadingMessage: "正在加载实训安排…",
+        emptyTitle: "暂时没有金工实训安排",
+        emptySystemImage: "wrench.and.screwdriver",
+        emptyMessage: "安排发布后会显示在这里",
+        siteURL: URL(string: "http://xlzxms.gxu.edu.cn/api/security-server/dietc/loginsso/student")!,
+        siteLabel: "在工程训练中心查看"
+    )
 
     var body: some View {
-        Group {
-            if username == nil {
-                GxuEmptyView(
-                    "需要统一认证账号", systemImage: "person.crop.circle.badge.questionmark",
-                    message: "金工实训安排来自工程训练中心，请先在 设置 → 统一认证账号 登录"
-                )
-            } else if loadedUsername != username || (!loadedOnce && days.isEmpty) {
-                GxuLoadingView("正在加载实训安排…")
-            } else if days.isEmpty {
-                if let error {
-                    GxuErrorView(error.userMessage) { Task { await refresh() } }
-                } else {
-                    GxuEmptyView("暂时没有金工实训安排", systemImage: "wrench.and.screwdriver", message: "安排发布后会显示在这里")
-                }
-            } else {
-                content
-            }
-        }
-        .navigationTitle("金工实训")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if updating { ProgressView() } else { Link(destination: Self.siteURL) { Image(systemName: "safari") }.accessibilityLabel("在工程训练中心查看") }
-            }
-        }
-        .task(id: username) { await load() }
-    }
-
-    private var content: some View {
-        let today = Calendar.current.startOfDay(for: .now)
-        return List {
-            if let error {
-                Section { Label(error.userMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            }
+        PracticeListView(
+            config: Self.config,
+            cached: { await Self.repository($0, username: $1).cached(unifiedUsername: $1) },
+            fetch: { try await Self.repository($0, username: $1).refresh(unifiedUsername: $1) }
+        ) { days, today in
             Section {
                 ForEach(days) { day in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(day.name.isEmpty ? "暂无安排" : day.name).font(.body.weight(.medium))
-                        Text(day.date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        Text(practiceDateText(day.date)).font(.footnote).foregroundStyle(.secondary)
                     }
-                    .opacity(day.date < today ? 0.5 : 1)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityValue(day.date < today ? "已结束" : "")
+                    .practiceRowStyle(isPast: day.date < today)
                 }
             } footer: {
                 Text("实训名称按日期列对应，以工程训练中心的安排为准。")
             }
         }
-        .refreshable { await refresh() }
     }
 
-    private var username: String? {
+    @MainActor
+    private static func repository(_ services: AppServices, username: String) -> EngTrainingRepository {
         #if DEBUG
-        if CommandLine.arguments.contains("-GxuEngDemo") { return "demo" }
-        #endif
-        return services.accounts.unifiedUsername
-    }
-
-    private func repository(username: String) -> EngTrainingRepository {
-        #if DEBUG
-        if CommandLine.arguments.contains("-GxuEngDemo") { return EngTrainingRepository(database: services.database, client: DemoEng()) }
+        if CommandLine.arguments.contains(config.demoArg) { return EngTrainingRepository(database: services.database, client: DemoEng()) }
         #endif
         return EngTrainingRepository(database: services.database, client: LiveEngTrainingClient(unified: services.accounts.unified, username: username))
-    }
-
-    private func load() async {
-        loadedUsername = username
-        days = []
-        error = nil
-        updating = false
-        loadedOnce = false
-        guard let username else { return }
-        let cached = await repository(username: username).cached(unifiedUsername: username)
-        guard !Task.isCancelled, self.username == username else { return }
-        days = cached
-        loadedOnce = !cached.isEmpty
-        await refresh()
-        guard !Task.isCancelled, self.username == username else { return }
-        loadedOnce = true
-    }
-
-    private func refresh() async {
-        guard let username, !updating else { return }
-        updating = true
-        defer { if self.username == username { updating = false } }
-        do {
-            let fresh = try await repository(username: username).refresh(unifiedUsername: username)
-            guard !Task.isCancelled, self.username == username else { return }
-            days = fresh
-            error = nil
-        } catch {
-            guard !error.isCancellation, !Task.isCancelled, self.username == username else { return }
-            self.error = (error as? GxuError) ?? .network(error.localizedDescription)
-        }
     }
 }
 

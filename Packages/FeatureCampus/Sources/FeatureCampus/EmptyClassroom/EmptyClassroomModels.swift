@@ -72,7 +72,6 @@ public struct ClassroomPage: Decodable, Sendable, Equatable {
 
 private extension KeyedDecodingContainer {
     func text(_ key: Key) -> String {
-        guard contains(key), (try? decodeNil(forKey: key)) != true else { return "" }
         if let s = try? decode(String.self, forKey: key) { return s }
         if let n = try? decode(Int.self, forKey: key) { return String(n) }
         if let d = try? decode(Double.self, forKey: key) { return String(d) }
@@ -80,7 +79,6 @@ private extension KeyedDecodingContainer {
     }
 
     func count(_ key: Key) -> Int? {
-        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
         if let n = try? decode(Int.self, forKey: key) { return n >= 0 ? n : nil }
         if let s = try? decode(String.self, forKey: key), let n = Int(s.trimmingCharacters(in: .whitespaces)) { return n >= 0 ? n : nil }
         return nil
@@ -171,20 +169,17 @@ public enum EmptyClassroomLogic {
             .filter { (1...EmptyClassroomConstants.maxWeeks).contains($0.week) && (1...EmptyClassroomConstants.days).contains($0.day) && (1...EmptyClassroomConstants.periods).contains($0.period) }
             .sorted { ($0.week, $0.day, $0.period) < ($1.week, $1.day, $1.period) }
         var runs: [FreeRun] = []
-        var current: FreeRun?
         for row in sorted {
-            if var run = current, run.week == row.week, run.day == row.day {
-                if row.period == run.end { continue }
-                if row.period == run.end + 1 {
-                    run.end = row.period
-                    current = run
+            if var last = runs.last, last.week == row.week, last.day == row.day {
+                if row.period == last.end { continue }
+                if row.period == last.end + 1 {
+                    last.end = row.period
+                    runs[runs.count - 1] = last
                     continue
                 }
             }
-            if let current { runs.append(current) }
-            current = FreeRun(week: row.week, day: row.day, begin: row.period, end: row.period)
+            runs.append(FreeRun(week: row.week, day: row.day, begin: row.period, end: row.period))
         }
-        if let current { runs.append(current) }
         return runs
     }
 
@@ -211,28 +206,13 @@ public enum EmptyClassroomLogic {
         }
     }
 
-    static func compareDatabaseText(_ a: String, _ b: String) -> Int {
-        var li = a.unicodeScalars.makeIterator()
-        var ri = b.unicodeScalars.makeIterator()
-        while true {
-            switch (li.next(), ri.next()) {
-            case let (l?, r?):
-                if l.value != r.value { return Int(l.value) - Int(r.value) }
-            case (.some, .none):
-                return 1
-            case (.none, .some):
-                return -1
-            case (.none, .none):
-                return 0
-            }
-        }
+    private static func scalarLess(_ a: String, _ b: String) -> Bool {
+        a.unicodeScalars.lexicographicallyPrecedes(b.unicodeScalars) { $0.value < $1.value }
     }
 
     static func compareRoom(_ a: RoomRecord, _ b: RoomRecord) -> Bool {
-        let building = compareDatabaseText(a.building, b.building)
-        if building != 0 { return building < 0 }
-        let name = compareDatabaseText(a.name, b.name)
-        if name != 0 { return name < 0 }
+        if !a.building.unicodeScalars.elementsEqual(b.building.unicodeScalars) { return scalarLess(a.building, b.building) }
+        if !a.name.unicodeScalars.elementsEqual(b.name.unicodeScalars) { return scalarLess(a.name, b.name) }
         return a.id < b.id
     }
 

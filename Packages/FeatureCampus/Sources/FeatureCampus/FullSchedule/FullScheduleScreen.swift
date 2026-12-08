@@ -1,9 +1,37 @@
+import Foundation
 import GxuAuth
 import GxuDesign
 import GxuFoundation
 import Observation
 import ScheduleKit
 import SwiftUI
+
+public struct ClassMoment: Sendable, Hashable {
+    public var week: Int
+    public var weekday: Int
+    public var period: Int
+
+    public init(week: Int, weekday: Int, period: Int) {
+        self.week = week
+        self.weekday = weekday
+        self.period = period
+    }
+
+    public static func now(term: TermCalendar, now: Date = .now) -> ClassMoment {
+        let minutes = Double(ClassPeriods.position(at: now, calendar: term.calendar))
+        let period = min(max(Int(minutes.rounded(.down)) + 1, 1), ClassPeriods.count)
+        return ClassMoment(week: term.clampedWeek(at: now), weekday: term.weekday(of: now), period: period)
+    }
+}
+
+public enum Occupancy {
+    public static func course(in schedule: Schedule, at moment: ClassMoment) -> TheoryCourse? {
+        schedule.theoryList.first {
+            $0.isValid && $0.weekday == moment.weekday && $0.weeks.contains(moment.week)
+                && ($0.begin...$0.end).contains(moment.period)
+        }
+    }
+}
 
 struct ClassInSession: Identifiable, Sendable {
     let info: ClassInfo
@@ -37,24 +65,19 @@ final class FullScheduleModel {
     private var scanRevision = 0
     private nonisolated static let maxConcurrentScheduleRequests = 6
 
-    private static func profile(_ services: AppServices) async -> UserProfile? {
-        guard let studentId = services.accounts.studentId else { return nil }
-        return try? await services.profiles.profile(studentId: studentId, refresh: false)
-    }
-
     func start(services: AppServices, context: CampusContext) async {
         guard api == nil else { return }
         let api = CampusAPI(backend: services.backend)
         self.api = api
         term = context.defaultTerm
-        if let term, let calendar = context.termCalendar(for: term) { moment = .now(term: calendar) }
+        resetMoment(context: context)
         do {
             schools = try await api.schools().filter { $0.name.hasSuffix("学院") }
         } catch {
-            phase = .failed(((error as? GxuError) ?? .network(error.localizedDescription)).userMessage)
+            phase = .failed(error.gxuUserMessage)
             return
         }
-        let profile = await Self.profile(services)
+        let profile = await CampusContext.userProfile(services)
         schoolId = schools.first { $0.name == profile?.college }?.id ?? schools.first?.id ?? ""
         #if DEBUG
         let args = CommandLine.arguments
@@ -94,28 +117,22 @@ final class FullScheduleModel {
                 let classes = try await api.classes(term: term, school: school)
                 let names = Dictionary(uniqueKeysWithValues: (await majors).map { ($0.majorId, $0.majorName) })
                 guard !Task.isCancelled, self?.scanRevision == requestRevision else { return }
-                self?.begin(total: classes.count, majorNames: names)
+                self?.total = classes.count
+                self?.majorNames = names
+                self?.rebuildGrouped()
                 await Self.scan(classes: classes, term: term, moment: moment, api: api) { outcome in
                     self?.record(outcome, scanRevision: requestRevision)
                 }
                 if !Task.isCancelled, self?.scanRevision == requestRevision { self?.phase = .finished }
             } catch {
                 if error.isCancellation || self?.scanRevision != requestRevision { return }
-                self?.phase = .failed(((error as? GxuError) ?? .network(error.localizedDescription)).userMessage)
+                self?.phase = .failed(error.gxuUserMessage)
             }
         }
     }
 
-    private func begin(total: Int, majorNames: [String: String]) {
-        self.total = total
-        self.majorNames = majorNames
-        rebuildGrouped()
-    }
-
     enum Outcome: Sendable {
-        case inSession(ClassInSession)
-        case free
-        case failed
+        case inSession(ClassInSession), free, failed
     }
 
     private func record(_ outcome: Outcome, scanRevision requestRevision: Int) {
@@ -201,7 +218,7 @@ struct FullScheduleView: View {
                     Picker("学院", selection: $model.schoolId) {
                         ForEach(model.schools) { Text($0.name).tag($0.id) }
                     }
-                    MomentPickers(model: model, context: context)
+                    momentPickers
                 } header: {
                     Text("查询条件")
                 } footer: {
@@ -239,16 +256,11 @@ struct FullScheduleView: View {
     }
 
     private var showFilters: Bool {
-        switch model.phase {
-        case .idle, .failed: true
-        case .running, .finished: editingFilters
-        }
+        editingFilters || (model.phase != .running && model.phase != .finished)
     }
 
     private var momentSummary: String {
-        let term = model.term?.displayName ?? ""
-        let moment = model.moment
-        return "\(term) · 第 \(moment.week) 周 \(WeekdayName.full(moment.weekday)) 第 \(moment.period) 节"
+        "\(model.term?.displayName ?? "") · 第 \(model.moment.week) 周 \(WeekdayName.full(model.moment.weekday)) 第 \(model.moment.period) 节"
     }
 
     @ViewBuilder
@@ -277,7 +289,15 @@ struct FullScheduleView: View {
                     ForEach(group.items) { item in
                         NavigationLink {
                             ClassScheduleDetailView(info: item.info, term: model.term ?? context.terms[0], context: context)
-                        } label: { SessionRow(item: item) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.info.className)
+                                Text([item.course.courseName, item.course.venueName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
                     }
                 }
             }
@@ -289,27 +309,9 @@ struct FullScheduleView: View {
         if model.failedCount > 0 { text += "，\(model.failedCount) 个班级读取失败" }
         return text
     }
-}
 
-private struct SessionRow: View {
-    let item: ClassInSession
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(item.info.className)
-            Text([item.course.courseName, item.course.venueName].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct MomentPickers: View {
-    @Bindable var model: FullScheduleModel
-    let context: CampusContext
-
-    var body: some View {
+    @ViewBuilder
+    private var momentPickers: some View {
         Picker("学期", selection: Binding(get: { model.term }, set: { model.term = $0; model.resetMoment(context: context) })) {
             ForEach(context.terms, id: \.self) { Text($0.displayName).tag(Optional($0)) }
         }

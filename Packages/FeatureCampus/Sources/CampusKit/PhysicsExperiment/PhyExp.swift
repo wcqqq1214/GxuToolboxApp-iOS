@@ -4,6 +4,32 @@ import GxuFoundation
 import GxuStorage
 import ScheduleKit
 
+package enum PracticeCache {
+    package static func key(for unifiedUsername: String) -> String {
+        "unified:" + unifiedUsername
+    }
+
+    package static func read<T: Decodable>(
+        _ type: T.Type, table: String, unifiedUsername: String, label: String, in database: AppDatabase
+    ) async -> [T] {
+        await database.readJSON(
+            type, sql: "SELECT json FROM \(table) WHERE studentId = ?", arguments: [key(for: unifiedUsername)],
+            readContext: "读取\(label)缓存失败", decodeContext: "解码\(label)缓存失败"
+        )
+    }
+
+    package static func replace<T: Encodable>(
+        _ items: [(id: String, value: T)], table: String, unifiedUsername: String, in database: AppDatabase
+    ) async throws {
+        try await database.replaceJSON(table: table, studentId: key(for: unifiedUsername), items: items)
+    }
+
+    package static func validated(_ result: (Data, HTTPURLResponse)) throws -> Data {
+        guard (200..<300).contains(result.1.statusCode) else { throw GxuError.http(status: result.1.statusCode, message: nil) }
+        return result.0
+    }
+}
+
 public struct PhyExperiment: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var week: String
@@ -76,7 +102,6 @@ public protocol PECClient: Sendable {
 
 public struct LivePECClient: PECClient {
     let unified: UnifiedAuthSession?
-
     let username: String
 
     public init(unified: UnifiedAuthSession?, username: String) {
@@ -90,9 +115,7 @@ public struct LivePECClient: PECClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["page": 1, "limit": 100])
-        let (data, response) = try await unified.pecData(for: request, username: username)
-        guard (200..<300).contains(response.statusCode) else { throw GxuError.http(status: response.statusCode, message: nil) }
-        return data
+        return try PracticeCache.validated(try await unified.pecData(for: request, username: username))
     }
 }
 
@@ -106,15 +129,11 @@ public struct PhyExpRepository: Sendable {
     }
 
     public func cached(unifiedUsername: String) async -> [PhyExperiment] {
-        let cacheKey = PracticeCache.key(for: unifiedUsername)
-        let blobs = await ErrorLog.shared.attempt("cache", "读取物理实验缓存失败") {
-            try await database.writer.read { db -> [Data] in
-                try Row.fetchAll(db, sql: "SELECT json FROM phy_experiment WHERE studentId = ?", arguments: [cacheKey]).map { $0["json"] }
-            }
-        }
-        return Self.sorted((blobs ?? []).compactMap { blob in
-            ErrorLog.shared.attempt("cache", "解码物理实验缓存失败") { try JSONDecoder().decode(PhyExperiment.self, from: blob) }
-        })
+        await Self.cached(database: database, unifiedUsername: unifiedUsername)
+    }
+
+    static func cached(database: AppDatabase, unifiedUsername: String) async -> [PhyExperiment] {
+        Self.sorted(await PracticeCache.read(PhyExperiment.self, table: "phy_experiment", unifiedUsername: unifiedUsername, label: "物理实验", in: database))
     }
 
     @discardableResult
@@ -122,17 +141,7 @@ public struct PhyExpRepository: Sendable {
         let parsed = try PhyExpParser.parseRows(try await client.ruleManage())
         if parsed.rowCount > 0, parsed.items.isEmpty { throw GxuError.decoding("物理实验数据格式不正确") }
         let list = Self.sorted(parsed.items)
-        let cacheKey = PracticeCache.key(for: unifiedUsername)
-        let rows = try list.map { ($0.id, try JSONEncoder().encode($0)) }
-        try await database.writer.write { db in
-            try db.execute(sql: "DELETE FROM phy_experiment WHERE studentId = ?", arguments: [cacheKey])
-            for (id, json) in rows {
-                try db.execute(
-                    sql: "INSERT INTO phy_experiment (studentId, id, json) VALUES (?, ?, ?) ON CONFLICT(studentId, id) DO UPDATE SET json = excluded.json",
-                    arguments: [cacheKey, id, json]
-                )
-            }
-        }
+        try await PracticeCache.replace(list.map { ($0.id, $0) }, table: "phy_experiment", unifiedUsername: unifiedUsername, in: database)
         return list
     }
 
@@ -141,14 +150,12 @@ public struct PhyExpRepository: Sendable {
     }
 }
 
-
 public enum PhyExpOverrides {
     public static let courseNameKeyword = "物理实验"
 
     public static func cached(database: AppDatabase, unifiedUsername: String?, calendar: Calendar = .current) async -> [OccurrenceOverride] {
         guard let unifiedUsername else { return [] }
-        let labs = await PhyExpRepository(database: database, client: OfflinePECClient()).cached(unifiedUsername: unifiedUsername)
-        return overrides(for: labs, calendar: calendar)
+        return overrides(for: await PhyExpRepository.cached(database: database, unifiedUsername: unifiedUsername), calendar: calendar)
     }
 
     static func overrides(for labs: [PhyExperiment], calendar: Calendar) -> [OccurrenceOverride] {
@@ -158,8 +165,4 @@ public enum PhyExpOverrides {
             }
         }
     }
-}
-
-private struct OfflinePECClient: PECClient {
-    func ruleManage() async throws -> Data { throw GxuError.notLoggedIn(.unified) }
 }

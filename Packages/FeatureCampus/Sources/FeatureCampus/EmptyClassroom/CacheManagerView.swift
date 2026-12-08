@@ -22,30 +22,19 @@ struct CacheManagerView: View {
         List {
             progressSection
             Section {
-                if model.context.terms.count > 1 {
-                    Picker("学期", selection: Binding(get: { model.term ?? model.context.terms[0] }, set: { term in Task { await model.select(term: term) } })) {
-                        ForEach(model.context.terms, id: \.self) { Text($0.displayName).tag($0) }
-                    }
-                }
+                termPicker(model)
             } footer: {
                 Text("缓存会占用本机存储：\(Self.sizeText(usage.rooms + usage.availability))（教室 \(Self.sizeText(usage.rooms))，空闲时段 \(Self.sizeText(usage.availability))）。")
             }
             Section("教学周") {
                 ForEach(1...EmptyClassroomConstants.maxWeeks, id: \.self) { week in
                     let snapshot = model.snapshot(week: week)
-                    WeekCacheRow(
-                        week: week,
-                        snapshot: snapshot,
-                        isRunning: cache.isRunning,
-                        runningWeek: runningWeek,
-                        cooldownSeconds: cooldownSeconds,
-                        start: { start(week) }
-                    )
-                    .swipeActions {
-                        if snapshot != nil {
-                            Button("删除", role: .destructive) { Task { try? await model.repository?.deleteWeek(year: model.year, term: model.logicalTerm, week: week); await model.cacheChanged(); await loadUsage() } }
+                    weekRow(week, snapshot: snapshot)
+                        .swipeActions {
+                            if snapshot != nil {
+                                Button("删除", role: .destructive) { Task { try? await model.repository?.deleteWeek(year: model.year, term: model.logicalTerm, week: week); await model.cacheChanged(); await loadUsage() } }
+                            }
                         }
-                    }
                 }
             }
             if let error = failure { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
@@ -118,39 +107,20 @@ struct CacheManagerView: View {
         self.usage = (usage.roomsBytes, usage.availabilityBytes)
     }
 
-    private static let byteFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowsNonnumericFormatting = false
-        return formatter
-    }()
-
-    static func sizeText(_ bytes: Int) -> String {
-        byteFormatter.string(fromByteCount: Int64(bytes))
-    }
-}
-
-private struct WeekCacheRow: View {
-    let week: Int
-    let snapshot: WeekSnapshot?
-    let isRunning: Bool
-    let runningWeek: Int?
-    let cooldownSeconds: Int
-    let start: () -> Void
-
-    var body: some View {
+    @ViewBuilder
+    private func weekRow(_ week: Int, snapshot: WeekSnapshot?) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("第 \(week) 周").font(.body.weight(.medium))
                 Text(status(snapshot)).font(.footnote).foregroundStyle(.secondary)
             }
             Spacer()
-            if isRunning, runningWeek == week {
+            if cache.isRunning, runningWeek == week {
                 ProgressView()
             } else {
-                Button(snapshot?.complete == true ? "更新" : snapshot == nil ? "缓存" : "继续") { start() }
+                Button(snapshot?.complete == true ? "更新" : snapshot == nil ? "缓存" : "继续") { start(week) }
                     .buttonStyle(.bordered)
-                    .disabled(isRunning || cooldownSeconds > 0)
+                    .disabled(cache.isRunning || cooldownSeconds > 0)
                     .accessibilityHint(cooldownSeconds > 0 ? "冷却中，还需 \(cooldownSeconds) 秒" : "")
             }
         }
@@ -163,5 +133,16 @@ private struct WeekCacheRow: View {
         guard let snapshot else { return "未缓存" }
         let when = snapshot.fetchedAt.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN")))
         return snapshot.complete ? "已缓存 · \(snapshot.roomCount) 间教室 · \(when)" : "已缓存 \(snapshot.completedDays)/7 天 · \(when)"
+    }
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter
+    }()
+
+    static func sizeText(_ bytes: Int) -> String {
+        byteFormatter.string(fromByteCount: Int64(bytes))
     }
 }

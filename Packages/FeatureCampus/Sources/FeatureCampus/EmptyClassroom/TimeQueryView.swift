@@ -10,7 +10,15 @@ struct TimeQueryView: View {
 
     var body: some View {
         if model.cachedWeeks.isEmpty {
-            NoCacheView(model: model, cache: cache)
+            VStack(spacing: GxuDesign.Spacing.l) {
+                GxuEmptyView(
+                    "还没有缓存", systemImage: "externaldrive.badge.icloud",
+                    message: "空闲教室需要先把某一周的数据缓存到本机，之后可以离线查询。"
+                )
+                NavigationLink("去缓存管理") { CacheManagerView(model: model, cache: cache) }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.bottom, GxuDesign.Spacing.xl)
+            }
         } else {
             List {
                 criteria
@@ -46,7 +54,7 @@ struct TimeQueryView: View {
                         Task { await model.runQuery(reset: true) }
                     })) {
                         ForEach(model.cachedDays, id: \.self) { day in
-                            Text([WeekdayName.full(day), model.queryWeek.flatMap { model.dateLabel(week: $0, day: day) }].compactMap { $0 }.joined(separator: " ")).tag(day)
+                            Text(model.queryWeek.map { model.dayTitle(week: $0, day: day) } ?? WeekdayName.full(day)).tag(day)
                         }
                     }
                     .labelsHidden()
@@ -143,8 +151,19 @@ struct TimeQueryView: View {
             ForEach(model.resultSections, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.items) { result in
-                        RoomResultRow(result: result, range: range)
-                            .onAppear { if result.id == model.results.last?.id { Task { await model.loadMore() } } }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(result.room.name).font(.body.weight(.medium))
+                                Spacer()
+                                Text("空闲 \(result.freePeriodCount) 节").font(.footnote.weight(.semibold)).foregroundStyle(.green)
+                            }
+                            if !result.room.placeType.isEmpty { Text(result.room.placeType).font(.footnote).foregroundStyle(.secondary) }
+                            PeriodStrip(freeRuns: result.freeRuns, highlight: range)
+                            Text(runText(result.freeRuns)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                        .accessibilityElement(children: .combine)
+                        .onAppear { if result.id == model.results.last?.id { Task { await model.loadMore() } } }
                     }
                 }
             }
@@ -153,44 +172,6 @@ struct TimeQueryView: View {
             } footer: {
                 if !model.isQuerying { Text("共 \(model.totalCount) 间空闲教室") }
             }
-        }
-    }
-}
-
-private struct RoomResultRow: View {
-    let result: RoomAvailabilityResult
-    let range: ClosedRange<Int>
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(result.room.name).font(.body.weight(.medium))
-                Spacer()
-                Text("空闲 \(result.freePeriodCount) 节").font(.footnote.weight(.semibold)).foregroundStyle(.green)
-            }
-            let detail = result.room.placeType
-            if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary) }
-            PeriodStrip(freeRuns: result.freeRuns, highlight: range)
-            Text(runText(result.freeRuns)).font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct NoCacheView: View {
-    @Bindable var model: EmptyClassroomModel
-    let cache: EmptyClassroomCacheController
-
-    var body: some View {
-        VStack(spacing: GxuDesign.Spacing.l) {
-            GxuEmptyView(
-                "还没有缓存", systemImage: "externaldrive.badge.icloud",
-                message: "空闲教室需要先把某一周的数据缓存到本机，之后可以离线查询。"
-            )
-            NavigationLink("去缓存管理") { CacheManagerView(model: model, cache: cache) }
-                .buttonStyle(.borderedProminent)
-                .padding(.bottom, GxuDesign.Spacing.xl)
         }
     }
 }

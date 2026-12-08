@@ -81,13 +81,8 @@ public enum EmptyClassroomFloor {
         let runs = text.split(whereSeparator: { !$0.isNumber }).map(String.init)
         guard let candidate = runs.reversed().first(where: { (2...4).contains($0.count) }) else { return nil }
         let digits = Array(candidate)
-        let floor: Int
-        if digits.count <= 3 {
-            floor = digits[0] == "0" ? Int(String(digits[1])) ?? 0 : Int(String(digits[0])) ?? 0
-        } else {
-            floor = digits[0] == "0" ? Int(String(digits[1])) ?? 0 : Int(String(digits.prefix(2))) ?? 0
-        }
-        return valid(floor)
+        let floorText = digits[0] == "0" ? String(digits[1]) : String(digits.prefix(digits.count <= 3 ? 1 : 2))
+        return valid(Int(floorText) ?? 0)
     }
 
     static func compareName(_ a: String, _ b: String) -> Bool {
@@ -106,22 +101,11 @@ public enum EmptyClassroomFloor {
     }
 
     public static func groupRoomsByFloor(_ rooms: [RoomRecord]) -> [FloorGroup] {
-        var order: [Int?] = []
-        var map: [Int?: [RoomRecord]] = [:]
-        for room in rooms.sorted(by: { compareName($0.name, $1.name) }) {
-            let floor = detectFloor(room.name, building: room.building)
-            if map[floor] == nil { order.append(floor) }
-            map[floor, default: []].append(room)
+        let map = Dictionary(grouping: rooms.sorted { compareName($0.name, $1.name) }) {
+            detectFloor($0.name, building: $0.building)
         }
-        return order
-            .sorted { left, right in
-                switch (left, right) {
-                case (nil, nil): false
-                case (nil, _): true
-                case (_, nil): false
-                case let (l?, r?): l < r
-                }
-            }
+        return map.keys
+            .sorted { ($0 ?? -1) < ($1 ?? -1) }
             .map { FloorGroup(floor: $0, title: $0.map { "\($0) 层" } ?? otherFloorTitle, rooms: map[$0] ?? []) }
     }
 

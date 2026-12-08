@@ -1,6 +1,7 @@
 import Foundation
 import GxuAuth
 import GxuFoundation
+import GxuNetworking
 
 struct CampusNetworkUsage: Codable, Sendable {
     let account: String
@@ -116,21 +117,13 @@ actor CampusNetworkSession {
         case captcha(Data, rejected: Bool)
     }
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     private let base = URL(string: "http://self.gxu.edu.cn")!
     private let session: URLSession
     private var challenge: (action: URL, checkcode: String)?
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
-        configuration.timeoutIntervalForRequest = 12
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        session = URLSession.makeNoRedirect(configuration: configuration, timeout: 12)
     }
 
     func refresh(_ credential: Credential) async throws -> Result {
@@ -164,15 +157,14 @@ actor CampusNetworkSession {
         challenge = nil
         let form = try loginForm(in: html)
         guard let checkcode = form.checkcode else { throw CampusNetworkError.unexpectedPage }
-        let (image, captchaResponse) = try await request(URLRequest(url: base.appending(path: "login/randomCode")))
+        let (image, captchaResponse) = try await get("login/randomCode")
         guard captchaResponse.statusCode == 200, !image.isEmpty else { throw CampusNetworkError.unexpectedPage }
         challenge = (form.action, checkcode)
         return .captcha(image, rejected: rejected)
     }
 
     private func loadLoginPage() async throws -> String {
-        let loginPage = base.appending(path: "login/")
-        let (data, response) = try await request(URLRequest(url: loginPage))
+        let (data, response) = try await get("login/")
         guard response.statusCode == 200, let html = String(data: data, encoding: .utf8) else {
             throw CampusNetworkError.unexpectedPage
         }
@@ -211,7 +203,7 @@ actor CampusNetworkSession {
     }
 
     private func dashboard(account: String) async throws -> CampusNetworkUsage? {
-        let (data, response) = try await request(URLRequest(url: base.appending(path: "dashboard")))
+        let (data, response) = try await get("dashboard")
         if response.statusCode == 401 || ((300..<400).contains(response.statusCode)
             && response.value(forHTTPHeaderField: "Location")?.contains("/login") == true) { return nil }
         guard response.statusCode == 200, let html = String(data: data, encoding: .utf8) else {
@@ -221,15 +213,19 @@ actor CampusNetworkSession {
         return try CampusNetworkPage.usage(in: html, account: account)
     }
 
+    private func get(_ path: String) async throws -> (Data, HTTPURLResponse) {
+        try await request(URLRequest(url: base.appending(path: path)))
+    }
+
     private func request(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, http): (Data, HTTPURLResponse)
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw CampusNetworkError.unexpectedPage }
-            if http.statusCode == 403 || http.statusCode >= 500 { throw CampusNetworkError.unavailable }
-            return (data, http)
-        } catch is URLError {
-            try Task.checkCancellation()
-            throw CampusNetworkError.unavailable
+            (data, http) = try await session.performRequest(request)
+        } catch let error as GxuError {
+            if case .network = error { throw CampusNetworkError.unavailable }
+            throw CampusNetworkError.unexpectedPage
         }
+        if http.statusCode == 403 || http.statusCode >= 500 { throw CampusNetworkError.unavailable }
+        return (data, http)
     }
 }

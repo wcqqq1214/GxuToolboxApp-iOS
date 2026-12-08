@@ -35,7 +35,6 @@ public struct EmptyClassroomRepository: Sendable {
 
     public init(database: AppDatabase) { self.database = database }
 
-
     public func saveDay(year: Int, term: Int, week: Int, day: Int, payload: DayPayload, now: Date = .now) async throws {
         let timestamp = now.timeIntervalSince1970
         try await database.writer.write { db in
@@ -88,19 +87,16 @@ public struct EmptyClassroomRepository: Sendable {
     }
 
     public func clearWeeks() async throws {
-        try await database.writer.write { db in
-            try db.execute(sql: "DELETE FROM empty_slot")
-            try db.execute(sql: "DELETE FROM empty_day")
-            try db.execute(sql: "DELETE FROM empty_snapshot")
-        }
+        try await clearTables(["empty_slot", "empty_day", "empty_snapshot"])
     }
 
     public func clearAll() async throws {
+        try await clearTables(["empty_slot", "empty_day", "empty_snapshot", "empty_room"])
+    }
+
+    private func clearTables(_ tables: [String]) async throws {
         try await database.writer.write { db in
-            try db.execute(sql: "DELETE FROM empty_slot")
-            try db.execute(sql: "DELETE FROM empty_day")
-            try db.execute(sql: "DELETE FROM empty_snapshot")
-            try db.execute(sql: "DELETE FROM empty_room")
+            for table in tables { try db.execute(sql: "DELETE FROM \(table)") }
         }
     }
 
@@ -126,7 +122,6 @@ public struct EmptyClassroomRepository: Sendable {
             arguments: [year, term, week, fetchedAt.timeIntervalSince1970, completedDays, slotCount, roomCount, complete ? 1 : 0]
         )
     }
-
 
     public func completedDays(year: Int, term: Int, week: Int) async throws -> [Int] {
         try await database.writer.read { db in
@@ -190,11 +185,10 @@ public struct EmptyClassroomRepository: Sendable {
     public func roomWeekSlots(year: Int, term: Int, roomId: Int64, weeks: [Int]) async throws -> [FreePeriodRow] {
         guard !weeks.isEmpty else { return [] }
         return try await database.writer.read { db in
-            let marks = weeks.map { _ in "?" }.joined(separator: ",")
             var args: [any DatabaseValueConvertible] = [year, term, roomId]
             args += weeks
             return try Row.fetchAll(
-                db, sql: "SELECT week, day, period FROM empty_slot WHERE year = ? AND term = ? AND roomId = ? AND week IN (\(marks)) ORDER BY week, day, period",
+                db, sql: "SELECT week, day, period FROM empty_slot WHERE year = ? AND term = ? AND roomId = ? AND week IN (\(Self.placeholders(weeks.count))) ORDER BY week, day, period",
                 arguments: StatementArguments(args)
             ).map { FreePeriodRow(week: $0["week"], day: $0["day"], period: $0["period"]) }
         }
@@ -203,20 +197,23 @@ public struct EmptyClassroomRepository: Sendable {
     public func listAvailableRooms(_ q: AvailableRoomsQuery) async throws -> AvailableRoomsPage {
         try await database.writer.read { db in
             let page = max(1, q.page), pageSize = max(1, q.pageSize)
-            var conditions = ["s.year = ?", "s.term = ?", "s.week = ?", "s.day = ?", "s.period >= ?", "s.period <= ?"]
-            var args: [any DatabaseValueConvertible] = [q.year, q.term, q.week, q.day, q.startPeriod, q.endPeriod]
+            let baseFilter = "s.year = ? AND s.term = ? AND s.week = ? AND s.day = ? AND s.period >= ? AND s.period <= ?"
+            let baseArgs: [any DatabaseValueConvertible] = [q.year, q.term, q.week, q.day, q.startPeriod, q.endPeriod]
+            var conditions = [baseFilter]
+            var args = baseArgs
             if !q.buildings.isEmpty {
-                conditions.append("r.building IN (\(q.buildings.map { _ in "?" }.joined(separator: ",")))")
+                conditions.append("r.building IN (\(Self.placeholders(q.buildings.count)))")
                 args += q.buildings
             }
             if !q.roomIds.isEmpty {
-                conditions.append("r.id IN (\(q.roomIds.map { _ in "?" }.joined(separator: ",")))")
+                conditions.append("r.id IN (\(Self.placeholders(q.roomIds.count)))")
                 args += q.roomIds
             }
             let keyword = q.keyword.trimmingCharacters(in: .whitespaces)
             if !keyword.isEmpty {
+                let pattern = Self.likePattern(keyword)
                 conditions.append("(r.name LIKE ? ESCAPE '\\' OR r.placeType LIKE ? ESCAPE '\\')")
-                args += [Self.likePattern(keyword), Self.likePattern(keyword)]
+                args += [pattern, pattern]
             }
             let filter = conditions.joined(separator: " AND ")
             let from = "FROM empty_slot s JOIN empty_room r ON s.roomId = r.id"
@@ -225,12 +222,9 @@ public struct EmptyClassroomRepository: Sendable {
             if q.includeTotal {
                 total = try Int.fetchOne(db, sql: "SELECT COUNT(DISTINCT r.id) \(from) WHERE \(filter)", arguments: StatementArguments(args)) ?? 0
             }
-            let order: String
-            if q.sortMode == .free {
-                order = "COUNT(s.period) \(q.sortDirection == .asc ? "ASC" : "DESC"), MIN(s.period) ASC, r.building ASC, r.name ASC, r.id ASC"
-            } else {
-                order = "r.building ASC, r.name ASC, r.id ASC"
-            }
+            let order = q.sortMode == .free
+                ? "COUNT(s.period) \(q.sortDirection == .asc ? "ASC" : "DESC"), MIN(s.period) ASC, r.building ASC, r.name ASC, r.id ASC"
+                : "r.building ASC, r.name ASC, r.id ASC"
             let candidates = try Int64.fetchAll(
                 db, sql: "SELECT r.id \(from) WHERE \(filter) GROUP BY r.id ORDER BY \(order) LIMIT ? OFFSET ?",
                 arguments: StatementArguments(args + [pageSize + 1, (page - 1) * pageSize])
@@ -238,15 +232,14 @@ public struct EmptyClassroomRepository: Sendable {
             let hasMore = candidates.count > pageSize
             let pageIds = Array(candidates.prefix(pageSize))
             guard !pageIds.isEmpty else { return AvailableRoomsPage(rows: [], hasMore: false, totalCount: total) }
-            let pageArgs: [any DatabaseValueConvertible] = [q.year, q.term, q.week, q.day, q.startPeriod, q.endPeriod] + pageIds.map { $0 as any DatabaseValueConvertible }
             let rows = try Row.fetchAll(
                 db,
                 sql: """
                 SELECT r.*, s.period AS slotPeriod \(from)
-                WHERE s.year = ? AND s.term = ? AND s.week = ? AND s.day = ? AND s.period >= ? AND s.period <= ? AND r.id IN (\(pageIds.map { _ in "?" }.joined(separator: ",")))
+                WHERE \(baseFilter) AND r.id IN (\(Self.placeholders(pageIds.count)))
                 ORDER BY r.building ASC, r.name ASC, s.period ASC
                 """,
-                arguments: StatementArguments(pageArgs)
+                arguments: StatementArguments(baseArgs + pageIds.map { $0 as any DatabaseValueConvertible })
             )
             return AvailableRoomsPage(
                 rows: rows.map { AvailableRoomPeriodRow(room: Self.room($0), week: q.week, day: q.day, period: $0["slotPeriod"]) },
@@ -255,6 +248,9 @@ public struct EmptyClassroomRepository: Sendable {
         }
     }
 
+    private static func placeholders(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ",")
+    }
 
     private static func room(_ row: Row) -> RoomRecord {
         RoomRecord(

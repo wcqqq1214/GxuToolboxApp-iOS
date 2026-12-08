@@ -38,7 +38,7 @@ struct RoomModeView: View {
                     let runs = model.roomRuns.filter { $0.day == day }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text([WeekdayName.full(day), model.dateLabel(week: model.roomWeek, day: day)].compactMap { $0 }.joined(separator: " ")).font(.subheadline.weight(.medium))
+                            Text(model.dayTitle(week: model.roomWeek, day: day)).font(.subheadline.weight(.medium))
                             Spacer()
                             Text(runs.isEmpty ? "全天无空闲" : runText(runs)).font(.caption).foregroundStyle(.secondary)
                         }

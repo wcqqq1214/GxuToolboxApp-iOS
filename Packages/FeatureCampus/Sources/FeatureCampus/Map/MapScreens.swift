@@ -9,13 +9,7 @@ struct MapNavigationView: View {
     @State private var query = ""
 
     private var places: [CampusPlace] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        return CampusPlaces.all.filter { place in
-            guard type.isEmpty || place.type == type else { return false }
-            return trimmed.isEmpty || place.name.localizedStandardContains(trimmed)
-                || place.fullName.localizedStandardContains(trimmed)
-                || place.aliases.contains { $0.localizedStandardContains(trimmed) }
-        }
+        CampusPlaces.all.filter { (type.isEmpty || $0.type == type) && $0.matches(query: query) }
     }
 
     var body: some View {
@@ -30,7 +24,7 @@ struct MapNavigationView: View {
                 }
                 .contentMargins(.horizontal, 0, for: .scrollContent)
                 .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
+                .gxuClearListRow()
             }
 
             Section {
@@ -91,7 +85,11 @@ struct TeachBuildingListView: View {
     var body: some View {
         List(TeachBuildings.all) { building in
             NavigationLink {
-                FloorListView(building: building)
+                List(building.floors) { floor in
+                    NavigationLink(floor.name) { FloorMapView(building: building, floor: floor) }
+                }
+                .navigationTitle(building.name)
+                .navigationBarTitleDisplayMode(.inline)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(building.name)
@@ -106,18 +104,6 @@ struct TeachBuildingListView: View {
             if let building = TeachBuildings.all.first, let floor = building.floors.first { FloorMapView(building: building, floor: floor) }
         }
         #endif
-    }
-}
-
-private struct FloorListView: View {
-    let building: TeachBuilding
-
-    var body: some View {
-        List(building.floors) { floor in
-            NavigationLink(floor.name) { FloorMapView(building: building, floor: floor) }
-        }
-        .navigationTitle(building.name)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

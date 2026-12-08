@@ -9,30 +9,22 @@ public struct CampusPlace: Decodable, Sendable, Hashable, Identifiable {
 
     public var id: String { fullName + name }
 
-    func matchesStrongRule(_ text: String) -> Bool {
-        guard let pattern, let regex = try? Regex(pattern) else { return false }
-        return text.firstMatch(of: regex) != nil
-    }
-
     func matches(query: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
         return q.isEmpty || name.localizedStandardContains(q) || fullName.localizedStandardContains(q)
             || aliases.contains { $0.localizedStandardContains(q) }
     }
+}
 
+private func loadBundledJSON<T: Decodable>(_ name: String, as type: T.Type = T.self) -> T? {
+    guard let url = Bundle.module.url(forResource: name, withExtension: "json"), let data = try? Data(contentsOf: url) else { return nil }
+    return try? JSONDecoder().decode(type, from: data)
 }
 
 public enum CampusPlaces {
     private struct File: Decodable { let places: [CampusPlace] }
 
-    public static let all: [CampusPlace] = {
-        guard
-            let url = Bundle.module.url(forResource: "campus-places", withExtension: "json"),
-            let data = try? Data(contentsOf: url),
-            let file = try? JSONDecoder().decode(File.self, from: data)
-        else { return [] }
-        return file.places
-    }()
+    public static let all: [CampusPlace] = loadBundledJSON("campus-places", as: File.self)?.places ?? []
 
     public static let types: [String] = {
         var seen = Set<String>()
@@ -80,13 +72,7 @@ public enum TeachBuildings {
         let buildings: [TeachBuilding]
     }
 
-    private static let file: File? = {
-        guard
-            let url = Bundle.module.url(forResource: "teach-buildings", withExtension: "json"),
-            let data = try? Data(contentsOf: url)
-        else { return nil }
-        return try? JSONDecoder().decode(File.self, from: data)
-    }()
+    private static let file: File? = loadBundledJSON("teach-buildings")
 
     public static var all: [TeachBuilding] { file?.buildings ?? [] }
 

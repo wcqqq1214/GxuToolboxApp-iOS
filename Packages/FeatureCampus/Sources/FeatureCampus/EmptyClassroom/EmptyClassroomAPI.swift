@@ -41,12 +41,11 @@ public struct EmptyClassroomAPI: Sendable {
                 guard let page else { throw EmptyClassroomError.invalidResponse }
                 return page
             } catch let error as GxuError {
-                let transient: Bool
-                switch error {
-                case .network: transient = true
-                case .http(let status, _): transient = (500..<600).contains(status)
-                case .decoding: throw EmptyClassroomError.invalidResponse
-                default: transient = false
+                if case .decoding = error { throw EmptyClassroomError.invalidResponse }
+                let transient = switch error {
+                case .network: true
+                case .http(let status, _): (500..<600).contains(status)
+                default: false
                 }
                 guard transient, transientRetries < maxTransientRetries else { throw error }
                 transientRetries += 1

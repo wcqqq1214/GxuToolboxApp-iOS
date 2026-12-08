@@ -13,13 +13,18 @@ final class CampusContext {
 
     func termCalendar(for term: AcademicTerm) -> TermCalendar? { calendars[term] }
 
+    static func userProfile(_ services: AppServices) async -> UserProfile? {
+        guard let studentId = services.accounts.studentId else { return nil }
+        return try? await services.profiles.profile(studentId: studentId, refresh: false)
+    }
+
     func load(services: AppServices) async {
         let repository = ScheduleRepository(backend: services.backend, database: services.database)
         var startDays = (try? await repository.cachedStartDays()) ?? []
         if startDays.isEmpty || TermResolver.current(in: startDays, now: .now).flatMap({ TermCalendar($0) })?.isEnded(at: .now) == true {
             do { startDays = try await repository.refreshStartDays() } catch {
                 if error.isCancellation { return }
-                if startDays.isEmpty { failure = ((error as? GxuError) ?? .network(error.localizedDescription)).userMessage }
+                if startDays.isEmpty { failure = error.gxuUserMessage }
             }
         }
         var calendars: [AcademicTerm: TermCalendar] = [:]

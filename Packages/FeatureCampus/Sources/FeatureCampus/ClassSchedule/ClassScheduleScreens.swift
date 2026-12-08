@@ -6,7 +6,6 @@ import ScheduleKit
 import ScheduleUI
 import SwiftUI
 
-
 @MainActor @Observable
 final class ClassScheduleModel {
     private(set) var schools: [School] = []
@@ -28,11 +27,6 @@ final class ClassScheduleModel {
         return (0..<8).map { String(year - $0) }
     }
 
-    private static func profile(_ services: AppServices) async -> UserProfile? {
-        guard let studentId = services.accounts.studentId else { return nil }
-        return try? await services.profiles.profile(studentId: studentId, refresh: false)
-    }
-
     func start(services: AppServices, context: CampusContext) async {
         guard api == nil else { return }
         let api = CampusAPI(backend: services.backend)
@@ -44,21 +38,17 @@ final class ClassScheduleModel {
             fail(error)
             return
         }
-        let profile = await Self.profile(services)
+        let profile = await CampusContext.userProfile(services)
         let school = schools.first { $0.name == profile?.college } ?? schools.first { $0.name.contains("学院") }
         schoolId = school?.id ?? ""
         grade = profile.map { String($0.enrollmentYear) } ?? gradeOptions.first ?? ""
         await reloadMajors(preferMajorNamed: profile?.major)
     }
 
-    func schoolChanged() { majorId = ""; reload { await $0.reloadMajors(preferMajorNamed: nil) } }
-    func gradeChanged() { majorId = ""; reload { await $0.reloadMajors(preferMajorNamed: nil) } }
-    func majorChanged() { reload { await $0.reloadClasses() } }
-    func termChanged() { reload { await $0.reloadClasses() } }
-
-    private func reload(_ work: @escaping @MainActor (ClassScheduleModel) async -> Void) {
+    func reload(majors: Bool) {
+        if majors { majorId = "" }
         reloadTask?.cancel()
-        reloadTask = Task { await work(self) }
+        reloadTask = Task { if majors { await reloadMajors(preferMajorNamed: nil) } else { await reloadClasses() } }
     }
 
     private func reloadMajors(preferMajorNamed name: String?) async {
@@ -87,17 +77,19 @@ final class ClassScheduleModel {
         }
     }
 
-    func retry() { reload { model in
-        if model.schools.isEmpty, let api = model.api { model.schools = (try? await api.schools()) ?? [] }
-        await model.reloadMajors(preferMajorNamed: nil)
-    } }
+    func retry() {
+        reloadTask?.cancel()
+        reloadTask = Task {
+            if schools.isEmpty, let api { schools = (try? await api.schools()) ?? [] }
+            await reloadMajors(preferMajorNamed: nil)
+        }
+    }
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        self.error = ((error as? GxuError) ?? .network(error.localizedDescription)).userMessage
+        self.error = error.gxuUserMessage
     }
 }
-
 
 struct ClassScheduleView: View {
     let exportDestination: (@MainActor () -> AnyView)?
@@ -148,17 +140,17 @@ struct ClassScheduleView: View {
         let classes = visibleClasses
         return List {
             Section("筛选") {
-                Picker("学期", selection: Binding(get: { model.term }, set: { model.term = $0; model.termChanged() })) {
+                Picker("学期", selection: Binding(get: { model.term }, set: { model.term = $0; model.reload(majors: false) })) {
                     ForEach(context.terms, id: \.self) { Text($0.displayName).tag(Optional($0)) }
                 }
-                Picker("学院", selection: Binding(get: { model.schoolId }, set: { model.schoolId = $0; model.schoolChanged() })) {
+                Picker("学院", selection: Binding(get: { model.schoolId }, set: { model.schoolId = $0; model.reload(majors: true) })) {
                     ForEach(model.schools) { Text($0.name).tag($0.id) }
                 }
-                Picker("年级", selection: Binding(get: { model.grade }, set: { model.grade = $0; model.gradeChanged() })) {
+                Picker("年级", selection: Binding(get: { model.grade }, set: { model.grade = $0; model.reload(majors: true) })) {
                     Text("全部").tag("")
                     ForEach(model.gradeOptions, id: \.self) { Text("\($0) 级").tag($0) }
                 }
-                Picker("专业", selection: Binding(get: { model.majorId }, set: { model.majorId = $0; model.majorChanged() })) {
+                Picker("专业", selection: Binding(get: { model.majorId }, set: { model.majorId = $0; model.reload(majors: false) })) {
                     Text("全部").tag("")
                     ForEach(model.majors) { Text($0.majorName).tag($0.majorId) }
                 }
@@ -238,7 +230,7 @@ struct ClassScheduleDetailView: View {
             state = .ready(schedule, calendar)
         } catch {
             if error.isCancellation { return }
-            state = .failed(((error as? GxuError) ?? .network(error.localizedDescription)).userMessage)
+            state = .failed(error.gxuUserMessage)
         }
     }
 }

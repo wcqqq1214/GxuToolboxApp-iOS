@@ -64,7 +64,6 @@ public protocol EngTrainingClient: Sendable {
 
 public struct LiveEngTrainingClient: EngTrainingClient {
     let unified: UnifiedAuthSession?
-
     let username: String
 
     public init(unified: UnifiedAuthSession?, username: String) {
@@ -75,9 +74,7 @@ public struct LiveEngTrainingClient: EngTrainingClient {
     public func scheduleTable() async throws -> Data {
         guard let unified else { throw GxuError.notLoggedIn(.unified) }
         let request = URLRequest(url: URL(string: "http://xlzxms.gxu.edu.cn/api/course-newedition-server/course/course/arrange/stuPersonalArrangeTable")!)
-        let (data, response) = try await unified.engTrainingData(for: request, username: username)
-        guard (200..<300).contains(response.statusCode) else { throw GxuError.http(status: response.statusCode, message: nil) }
-        return data
+        return try PracticeCache.validated(try await unified.engTrainingData(for: request, username: username))
     }
 }
 
@@ -91,15 +88,8 @@ public struct EngTrainingRepository: Sendable {
     }
 
     public func cached(unifiedUsername: String) async -> [EngTrainingDay] {
-        let cacheKey = PracticeCache.key(for: unifiedUsername)
-        let blobs = await ErrorLog.shared.attempt("cache", "读取工程训练缓存失败") {
-            try await database.writer.read { db -> [Data] in
-                try Row.fetchAll(db, sql: "SELECT json FROM eng_training WHERE studentId = ?", arguments: [cacheKey]).map { $0["json"] }
-            }
-        }
-        return (blobs ?? []).compactMap { blob in
-            ErrorLog.shared.attempt("cache", "解码工程训练缓存失败") { try JSONDecoder().decode(EngTrainingDay.self, from: blob) }
-        }.sorted { $0.date < $1.date }
+        await PracticeCache.read(EngTrainingDay.self, table: "eng_training", unifiedUsername: unifiedUsername, label: "工程训练", in: database)
+            .sorted { $0.date < $1.date }
     }
 
     @discardableResult
@@ -107,14 +97,7 @@ public struct EngTrainingRepository: Sendable {
         let table = try EngTrainingParser.parseTable(try await client.scheduleTable(), now: now)
         if table.cellCount > 0, table.days.isEmpty { throw GxuError.decoding("金工实训数据格式不正确") }
         let days = table.days
-        let cacheKey = PracticeCache.key(for: unifiedUsername)
-        let rows = try days.map { ($0.dateText, try JSONEncoder().encode($0)) }
-        try await database.writer.write { db in
-            try db.execute(sql: "DELETE FROM eng_training WHERE studentId = ?", arguments: [cacheKey])
-            for (id, json) in rows {
-                try db.execute(sql: "INSERT INTO eng_training (studentId, id, json) VALUES (?, ?, ?)", arguments: [cacheKey, id, json])
-            }
-        }
+        try await PracticeCache.replace(days.map { ($0.dateText, $0) }, table: "eng_training", unifiedUsername: unifiedUsername, in: database)
         return days
     }
 }

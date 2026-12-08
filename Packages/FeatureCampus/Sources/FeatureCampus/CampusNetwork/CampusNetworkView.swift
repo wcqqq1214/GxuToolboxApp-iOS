@@ -43,7 +43,7 @@ struct CampusNetworkView: View {
                         .foregroundStyle(.orange)
                 }
             }
-            if configuring || credential == nil {
+            if showsCredentials {
                 Section {
                     TextField("校园网账号", text: $username)
                         .textInputAutocapitalization(.never)
@@ -65,16 +65,16 @@ struct CampusNetworkView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("验证并查询") { startRefresh(.submitCaptcha) }
-                        .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(trimmedCode.isEmpty)
                     Button("换一张验证码") { startRefresh(.renewCaptcha) }
                 }
                 .disabled(refreshing)
             } else {
                 Section {
-                    Button(configuring || credential == nil ? "登录并查询" : "刷新用量") {
+                    Button(showsCredentials ? "登录并查询" : "刷新用量") {
                         startRefresh()
                     }
-                    .disabled(refreshing || ((configuring || credential == nil) && draft == nil))
+                    .disabled(refreshing || (showsCredentials && draft == nil))
                 }
             }
         }
@@ -110,6 +110,9 @@ struct CampusNetworkView: View {
         }
     }
 
+    private var showsCredentials: Bool { configuring || credential == nil }
+    private var trimmedCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var draft: Credential? {
         let account = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !account.isEmpty, !password.isEmpty else { return nil }
@@ -120,15 +123,22 @@ struct CampusNetworkView: View {
         SharedKey("campusNetwork.usage.\(account)")
     }
 
-    private func toggleConfiguration() {
-        configuring.toggle()
-        username = credential?.username ?? ""
+    private func resetSession(username: String, usage: CampusNetworkUsage?) {
+        self.username = username
         password = ""
         captcha = nil
         code = ""
         error = nil
+        self.usage = usage
         session = CampusNetworkSession()
-        usage = configuring ? nil : credential.flatMap { cache.value(cacheKey($0.username)) }
+    }
+
+    private func toggleConfiguration() {
+        configuring.toggle()
+        resetSession(
+            username: credential?.username ?? "",
+            usage: configuring ? nil : credential.flatMap { cache.value(cacheKey($0.username)) }
+        )
     }
 
     private func remove(_ credential: Credential) {
@@ -136,13 +146,7 @@ struct CampusNetworkView: View {
         cache.set(nil, for: cacheKey(credential.username))
         self.credential = nil
         configuring = false
-        username = services.accounts.unifiedUsername ?? ""
-        password = ""
-        captcha = nil
-        code = ""
-        error = nil
-        usage = nil
-        session = CampusNetworkSession()
+        resetSession(username: services.accounts.unifiedUsername ?? "", usage: nil)
     }
 
     private func startRefresh(_ query: Query = .usage) {
@@ -154,18 +158,14 @@ struct CampusNetworkView: View {
     private func refresh(_ query: Query = .usage) async {
         guard !refreshing, let account = (configuring ? draft : credential ?? draft) else { return }
         refreshing = true
-        if query == .usage, configuring || credential == nil { session = CampusNetworkSession() }
+        if query == .usage, showsCredentials { session = CampusNetworkSession() }
         error = nil
         defer { refreshing = false }
         do {
-            let result: CampusNetworkSession.Result
-            switch query {
-            case .submitCaptcha:
-                result = try await session.submit(code.trimmingCharacters(in: .whitespacesAndNewlines), credential: account)
-            case .renewCaptcha:
-                result = try await session.renewCaptcha()
-            case .usage:
-                result = try await session.refresh(account)
+            let result = switch query {
+            case .submitCaptcha: try await session.submit(trimmedCode, credential: account)
+            case .renewCaptcha: try await session.renewCaptcha()
+            case .usage: try await session.refresh(account)
             }
             try Task.checkCancellation()
             captcha = nil

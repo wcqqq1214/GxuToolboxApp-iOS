@@ -4,13 +4,6 @@ import GxuFoundation
 import Observation
 import ScheduleKit
 
-final class CancelFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    var isSet: Bool { lock.withLock { value } }
-    func set() { lock.withLock { value = true } }
-}
-
 @MainActor @Observable
 final class EmptyClassroomModel {
     enum Mode: String, CaseIterable, Identifiable {
@@ -80,10 +73,11 @@ final class EmptyClassroomModel {
             hasFinishedSetup = true
             return
         }
-        restoreSelection(defaultTerm: defaultTerm)
+        let restoredRoomId = restoreSelection(defaultTerm: defaultTerm)
         #if DEBUG
         if CommandLine.arguments.contains("-GxuEmptyDemo") { await seedDemo(services: services) }
         #endif
+        if let restoredRoomId, let found = try? await repository?.room(id: restoredRoomId) { room = found }
         await reloadSnapshots()
         hasFinishedSetup = true
     }
@@ -120,17 +114,14 @@ final class EmptyClassroomModel {
         }
         buildingSummaries = EmptyClassroomFloor.groupBuildings((try? await repository.listRoomBuildings()) ?? [])
         if queryWeek == nil || !cachedWeeks.contains(queryWeek ?? 0) {
-            queryWeek = nearestCachedWeek(to: defaultWeek(for: term))
+            let target = defaultWeek(for: term)
+            queryWeek = cachedWeeks.min { abs($0 - target) < abs($1 - target) }
             queryDay = nil
         }
         await reloadCachedDays()
         if let id = room?.id, (try? await repository.room(id: id)) == nil { room = nil }
         await loadRoomRuns()
         await runQuery(reset: true)
-    }
-
-    private func nearestCachedWeek(to week: Int) -> Int? {
-        cachedWeeks.min { abs($0 - week) < abs($1 - week) }
     }
 
     func reloadCachedDays() async {
@@ -149,6 +140,9 @@ final class EmptyClassroomModel {
         return "\(c.month ?? 0)-\(String(format: "%02d", c.day ?? 0))"
     }
 
+    func dayTitle(week: Int, day: Int) -> String {
+        [WeekdayName.full(day), dateLabel(week: week, day: day)].compactMap { $0 }.joined(separator: " ")
+    }
 
     var hasRoomFilters: Bool { !selectedBuildings.isEmpty || !selectedRooms.isEmpty }
 
@@ -198,7 +192,6 @@ final class EmptyClassroomModel {
 
     func toggleSortDirection() { sortDirection = sortDirection == .desc ? .asc : .desc }
 
-
     func select(room newRoom: RoomRecord?) async {
         room = newRoom
         persist()
@@ -217,7 +210,6 @@ final class EmptyClassroomModel {
         }
     }
 
-
     private static let key = "emptyClassroom.selection"
 
     private func persist() {
@@ -225,8 +217,9 @@ final class EmptyClassroomModel {
         defaults.set(["year": term.year, "term": term.term, "week": roomWeek, "roomId": room?.id ?? 0, "mode": mode.rawValue] as [String: Any], forKey: Self.key)
     }
 
-    private func restoreSelection(defaultTerm: AcademicTerm) {
+    private func restoreSelection(defaultTerm: AcademicTerm) -> Int64? {
         var chosen = defaultTerm
+        var restoredRoomId: Int64?
         roomWeek = defaultWeek(for: defaultTerm)
         if let saved = defaults.dictionary(forKey: Self.key),
            let year = saved["year"] as? Int, let termValue = saved["term"] as? Int, let week = saved["week"] as? Int,
@@ -235,20 +228,10 @@ final class EmptyClassroomModel {
             chosen = restored
             roomWeek = week
             if let raw = saved["mode"] as? String, let mode = Mode(rawValue: raw) { self.mode = mode }
-            if let id = saved["roomId"] as? Int64 ?? (saved["roomId"] as? Int).map(Int64.init), id > 0 { pendingRoomId = id }
+            if let id = saved["roomId"] as? Int64 ?? (saved["roomId"] as? Int).map(Int64.init), id > 0 { restoredRoomId = id }
         }
         term = chosen
-        if pendingRoomId != nil { Task { await self.restoreRoom() } }
-    }
-
-    private var pendingRoomId: Int64?
-
-    private func restoreRoom() async {
-        guard let repository, let id = pendingRoomId, let term else { return }
-        pendingRoomId = nil
-        guard let found = try? await repository.room(id: id), self.term == term, room == nil else { return }
-        room = found
-        await loadRoomRuns()
+        return restoredRoomId
     }
 }
 
@@ -266,7 +249,6 @@ final class EmptyClassroomCacheController {
     private(set) var lastStartedAt: Date?
 
     private var task: Task<Void, Never>?
-    private var cancelFlag = CancelFlag()
     private let defaults: UserDefaults
     @ObservationIgnored private var progressDay = 0
     @ObservationIgnored private var progressMaxPeriod = 0
@@ -294,8 +276,6 @@ final class EmptyClassroomCacheController {
         }
         let repository = EmptyClassroomRepository(database: services.database)
         let api = EmptyClassroomAPI(backend: services.backend)
-        let flag = CancelFlag()
-        cancelFlag = flag
         progressDay = 0
         progressMaxPeriod = 0
         completedDays = []
@@ -308,28 +288,22 @@ final class EmptyClassroomCacheController {
                 completeWeek: { try await repository.completeWeek(year: $0.year, term: $0.term, week: $0.week) },
                 beforeFirstRequest: { Task { @MainActor in self?.markStarted() } },
                 onProgress: { day, period, done in Task { @MainActor in self?.progress(week: week, day: day, period: period, done: done) } },
-                onDaySaved: { _, done in Task { @MainActor in self?.completedDays = done } },
-                shouldCancel: { flag.isSet }
+                onDaySaved: { _, done in Task { @MainActor in self?.completedDays = done } }
             )
             do {
                 let result = try await CacheRunner.runWeek(range, deps: deps)
-                await MainActor.run {
-                    self?.completedDays = result.completedDays
-                    self?.state = .finished(week: week, complete: result.complete, canceled: result.canceled)
-                }
+                self?.completedDays = result.completedDays
+                self?.state = .finished(week: week, complete: result.complete, canceled: result.canceled)
             } catch {
-                await MainActor.run {
-                    if error.isCancellation { self?.state = .finished(week: week, complete: false, canceled: true) } else {
-                        self?.state = .failed(((error as? GxuError) ?? .network(error.localizedDescription)).userMessage)
-                    }
-                }
+                self?.state = error.isCancellation
+                    ? .finished(week: week, complete: false, canceled: true)
+                    : .failed(error.gxuUserMessage)
             }
             await model.cacheChanged()
         }
     }
 
     func cancel() {
-        cancelFlag.set()
         task?.cancel()
     }
 
@@ -341,17 +315,11 @@ final class EmptyClassroomCacheController {
 
     private func progress(week: Int, day: Int, period: Int, done: [Int]) {
         guard isRunning else { return }
-        if day != progressDay {
-            progressDay = day
-            progressMaxPeriod = period
-        } else {
-            progressMaxPeriod = max(progressMaxPeriod, period)
-        }
+        progressMaxPeriod = day != progressDay ? period : max(progressMaxPeriod, period)
+        progressDay = day
         state = .running(week: week, day: day, period: progressMaxPeriod)
         completedDays = done
     }
-
-    func dismissResult() { if !isRunning { state = .idle } }
 }
 
 #if DEBUG
