@@ -1,3 +1,4 @@
+import ExamKit
 import Foundation
 
 struct ModuleStats: Equatable {
@@ -51,14 +52,12 @@ struct ElectiveStrategy {
             let credit = course.credit.isFinite ? course.credit : 0
             s.totalScore += credit
             if !course.isOnline { s.offlineScore += credit }
-
             if course.system.contains("领军") || course.system.contains("伦理") { s.lead.add(credit) }
             if course.system.contains("创业") { s.entrepreneurship.add(credit) }
             if course.system.contains("艺术") { s.art.add(credit) }
             if course.system.contains("东盟") { s.asean.add(credit) }
             if course.system.contains("民族") { s.ethnic.add(credit) }
             if course.system.contains("海洋") { s.ocean.add(credit) }
-
             remaining.removeAll { $0 == course.courseName }
         }
         s.remainingRequired = remaining
@@ -139,7 +138,15 @@ enum ElectiveStrategies {
         2026: ElectiveStrategy(grade: 2026, kind: .modern, totalRequired: 8, offlineRequired: 4, requiredCourses: ["创新创业基础"]),
     ]
 
-    static func strategy(forGrade grade: Int) -> ElectiveStrategy {
-        all[grade] ?? all[2025]!
+    static func strategy(forGrade grade: Int) -> ElectiveStrategy { all[grade] ?? all[2025]! }
+}
+
+enum ElectiveStrategyViewModel {
+    static func passed(_ scores: [Score]) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for s in scores where (s.score ?? 0) >= 60 {
+            result[s.courseName] = max(result[s.courseName] ?? 0, s.score ?? 0)
+        }
+        return result
     }
 }

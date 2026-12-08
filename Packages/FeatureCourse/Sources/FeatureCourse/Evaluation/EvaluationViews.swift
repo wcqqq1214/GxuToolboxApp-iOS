@@ -26,7 +26,7 @@ final class EvaluationOverviewModel {
             loaded = true
         } catch is CancellationError {
         } catch {
-            self.error = (error as? GxuError) ?? .network(error.localizedDescription)
+            self.error = error.gxuError
         }
     }
 }
@@ -45,25 +45,14 @@ public struct EvaluationOverviewView: View {
 
         var body: some View {
             List {
-                if let error = model.error {
-                    if model.tasks.isEmpty {
-                        GxuErrorView(EvaluationAPI.message(for: error)) { Task { await model.load() } }.listRowBackground(Color.clear)
-                    } else {
-                        GxuStaleBanner(updatedAt: nil, message: EvaluationAPI.message(for: error)).listRowBackground(Color.clear)
-                    }
-                }
-                if model.tasks.isEmpty {
-                    if model.isLoading {
-                        GxuLoadingView("正在查询评教任务…").frame(minHeight: 240).listRowBackground(Color.clear)
-                    } else if model.error == nil, model.loaded {
-                        GxuEmptyView("目前没有评教任务", systemImage: "text.bubble", message: "评教开放期间这里会列出每门课的评教状态。")
-                            .listRowBackground(Color.clear)
-                    }
-                } else {
+                ListLoadStatus(
+                    error: model.error.map(EvaluationAPI.message(for:)), isEmpty: model.tasks.isEmpty, isLoading: model.isLoading,
+                    loadingText: "正在查询评教任务…",
+                    empty: model.loaded ? ("目前没有评教任务", "text.bubble", "评教开放期间这里会列出每门课的评教状态。") : nil
+                ) { Task { await model.load() } }
+                if !model.tasks.isEmpty {
                     Section { SummaryRow(summary: model.summary) } header: { Text("共 \(model.summary.total) 门") }
-                    Section {
-                        ForEach(model.tasks) { TaskRow(task: $0) }
-                    }
+                    Section { ForEach(model.tasks) { TaskRow(task: $0) } }
                 }
                 Section {
                     NavigationLink { EvaluationTemplatesView() } label: { Label("评教模板", systemImage: "doc.text") }

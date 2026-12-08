@@ -4,7 +4,6 @@ import GxuFoundation
 import GxuNetworking
 import GxuStorage
 
-
 public struct ElectiveProgress: Codable, Sendable, Equatable {
     public enum Module: String, Codable, Sendable { case lead, entrepreneurship, art, asean, ethnic, ocean }
     public enum Status: String, Codable, Sendable { case passed, failed, pending, voided, review }
@@ -103,14 +102,13 @@ public struct ElectiveProgress: Codable, Sendable, Equatable {
 
 public enum ElectiveProgressDisplay {
     public static func format(_ item: ElectiveProgress.Requirement) -> String {
-        func n(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(v) }
         let op = item.operator == .lte ? "≤" : "≥"
         if item.unit == .ratio {
-            func pct(_ v: Double) -> String { n((v * 1000).rounded() / 10) }
+            func pct(_ v: Double) -> String { ElectiveStrategy.number((v * 1000).rounded() / 10) }
             return "\(pct(item.actual))% / \(op)\(pct(item.required))%"
         }
         let unit = [ElectiveProgress.Requirement.Unit.credits: "学分", .courses: "门", .modules: "个"][item.unit] ?? ""
-        return "\(n(item.actual)) / \(op)\(n(item.required)) \(unit)"
+        return "\(ElectiveStrategy.number(item.actual)) / \(op)\(ElectiveStrategy.number(item.required)) \(unit)"
     }
 
     public static func statusLabel(_ s: ElectiveProgress.Status) -> String {

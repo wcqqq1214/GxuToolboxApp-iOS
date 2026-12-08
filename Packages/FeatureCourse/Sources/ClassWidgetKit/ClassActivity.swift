@@ -43,19 +43,13 @@ public struct ClassActivityPlan: Equatable, Sendable {
     ) -> ClassActivityPlan? {
         guard snapshot.state == .ready else { return nil }
         let today = snapshot.today.sorted { $0.startsAt < $1.startsAt }
-        let target: WidgetCourse
-        if let current = today.first(where: { $0.startsAt <= now && now < $0.endsAt }) {
-            target = current
-        } else if let soon = today.first(where: { $0.startsAt > now && $0.startsAt.timeIntervalSince(now) <= leadTime }) {
-            target = soon
-        } else {
-            return nil
-        }
+        guard let target = today.first(where: { $0.startsAt <= now && now < $0.endsAt })
+            ?? today.first(where: { $0.startsAt > now && $0.startsAt.timeIntervalSince(now) <= leadTime })
+        else { return nil }
         let following = today.first { $0.startsAt >= target.endsAt }
-        let isCurrent = target.startsAt <= now
         return ClassActivityPlan(
             state: .init(target, following: following),
-            staleDate: isCurrent ? target.endsAt : target.startsAt
+            staleDate: target.startsAt <= now ? target.endsAt : target.startsAt
         )
     }
 }
@@ -64,26 +58,27 @@ public struct ClassActivityController: Sendable {
     public static let shared = ClassActivityController()
 
     public func sync(snapshot: NextCourses, now: Date = .now) async {
-        let plan = ClassActivityPlan.make(snapshot: snapshot, now: now)
         let activities = Activity<ClassActivityAttributes>.activities
-
-        guard let plan else {
-            for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
+        guard let plan = ClassActivityPlan.make(snapshot: snapshot, now: now) else {
+            await end(activities)
             return
         }
         let content = ActivityContent(state: plan.state, staleDate: plan.staleDate)
-
         if let existing = activities.first(where: { $0.content.state.courseId == plan.state.courseId }) {
             await existing.update(content)
-            for other in activities where other.id != existing.id { await other.end(nil, dismissalPolicy: .immediate) }
+            await end(activities.filter { $0.id != existing.id })
             return
         }
-        for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
+        await end(activities)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         _ = try? Activity.request(attributes: ClassActivityAttributes(), content: content)
     }
 
     public func endAll() async {
-        for activity in Activity<ClassActivityAttributes>.activities { await activity.end(nil, dismissalPolicy: .immediate) }
+        await end(Activity<ClassActivityAttributes>.activities)
+    }
+
+    private func end(_ activities: [Activity<ClassActivityAttributes>]) async {
+        for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 }

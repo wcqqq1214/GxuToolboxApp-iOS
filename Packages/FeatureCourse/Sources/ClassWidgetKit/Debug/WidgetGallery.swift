@@ -18,10 +18,11 @@ enum WidgetGallery {
     static func run(into directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let sample = ScheduleWidgetEntry.sample
-        let waiting = ScheduleWidgetEntry(date: sample.date, phase: .waiting, upcoming: sample.upcoming, tomorrow: sample.tomorrow, next: sample.upcoming.first, hadClassesToday: true)
-        let finished = ScheduleWidgetEntry(date: sample.date, phase: .finished, tomorrow: sample.tomorrow, next: sample.tomorrow.first, hadClassesToday: true)
-        let unavailable = ScheduleWidgetEntry(date: sample.date, phase: .unavailable(.missingSchedule))
-
+        let states: [(String, ScheduleWidgetEntry)] = [
+            ("waiting", ScheduleWidgetEntry(date: sample.date, phase: .waiting, upcoming: sample.upcoming, tomorrow: sample.tomorrow, next: sample.upcoming.first, hadClassesToday: true)),
+            ("finished", ScheduleWidgetEntry(date: sample.date, phase: .finished, tomorrow: sample.tomorrow, next: sample.tomorrow.first, hadClassesToday: true)),
+            ("unavailable", ScheduleWidgetEntry(date: sample.date, phase: .unavailable(.missingSchedule))),
+        ]
         let families: [(String, WidgetFamily, CGSize)] = [
             ("small", .systemSmall, CGSize(width: 170, height: 170)),
             ("medium", .systemMedium, CGSize(width: 364, height: 170)),
@@ -35,7 +36,7 @@ enum WidgetGallery {
             }
         }
         for look in [Look.light, .dark] {
-            for (label, entry) in [("waiting", waiting), ("finished", finished), ("unavailable", unavailable)] {
+            for (label, entry) in states {
                 save(widget(entry, family: .systemSmall, size: CGSize(width: 170, height: 170), look: look), "widget-small-\(label)-\(look.rawValue)", directory)
                 save(widget(entry, family: .accessoryRectangular, size: CGSize(width: 172, height: 76), look: look), "widget-rectangular-\(label)-\(look.rawValue)", directory)
             }
@@ -50,12 +51,13 @@ enum WidgetGallery {
             if lock {
                 LinearGradient(colors: [Color(red: 0.16, green: 0.2, blue: 0.35), Color(red: 0.05, green: 0.06, blue: 0.12)], startPoint: .top, endPoint: .bottom)
             } else {
-                (look == .light ? Color(red: 0.95, green: 0.95, blue: 0.97) : Color(red: 0.11, green: 0.11, blue: 0.12))
+                look == .light ? Color(red: 0.95, green: 0.95, blue: 0.97) : Color(red: 0.11, green: 0.11, blue: 0.12)
             }
             ScheduleWidgetView(entry: entry, family: family)
                 .padding(lock ? 8 : 16)
                 .foregroundStyle(lock ? Color.white : Color.primary)
-                .modifier(AccentedApproximation(enabled: look == .accented))
+                .saturation(look == .accented ? 0 : 1)
+                .colorMultiply(look == .accented ? Color(white: 0.92) : .white)
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: lock ? 12 : 22, style: .continuous))
@@ -63,27 +65,17 @@ enum WidgetGallery {
         .tint(Color(red: 0.0, green: 0.48, blue: 1.0))
     }
 
-    private struct AccentedApproximation: ViewModifier {
-        var enabled: Bool
-        func body(content: Content) -> some View {
-            if enabled { content.saturation(0).colorMultiply(Color(white: 0.92)) } else { content }
-        }
-    }
-
-
-    private static func state(startOffset: TimeInterval, length: TimeInterval = 100 * 60, following: Bool = true) -> ClassActivityAttributes.ContentState {
+    private static func state(startOffset: TimeInterval, length: TimeInterval = 100 * 60) -> ClassActivityAttributes.ContentState {
         let now = Date.now
         let course = WidgetCourse.make(name: "高等数学", room: "西3-406", teacher: "张老师", startsAt: now.addingTimeInterval(startOffset), endsAt: now.addingTimeInterval(startOffset + length))
         let next = WidgetCourse.make(name: "大学物理", room: "东2-201", startsAt: now.addingTimeInterval(startOffset + length + 20 * 60), endsAt: now.addingTimeInterval(startOffset + 2 * length + 20 * 60))
-        return .init(course, following: following ? next : nil)
+        return .init(course, following: next)
     }
 
     private static func liveActivity(into directory: URL) {
-        let during = state(startOffset: -25 * 60)
-        let before = state(startOffset: 12 * 60)
-        for scheme in [ColorScheme.light, .dark] {
-            for (label, st, stale) in [("during", during, false), ("before", before, false)] {
-                let view = LockScreenClassView(state: st, isStale: stale, previewProgress: 0.25)
+        for (label, st) in [("during", state(startOffset: -25 * 60)), ("before", state(startOffset: 12 * 60))] {
+            for scheme in [ColorScheme.light, .dark] {
+                let view = LockScreenClassView(state: st, isStale: false, previewProgress: 0.25)
                     .frame(width: 364)
                     .background(scheme == .dark ? Color(white: 0.14) : Color(white: 0.96))
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -91,8 +83,6 @@ enum WidgetGallery {
                     .tint(.blue)
                 save(view, "activity-lock-\(label)-\(scheme == .dark ? "dark" : "light")", directory)
             }
-        }
-        for (label, st) in [("during", during), ("before", before)] {
             save(island(compact: st), "island-compact-\(label)", directory)
             save(island(minimal: st), "island-minimal-\(label)", directory)
             save(island(expanded: st), "island-expanded-\(label)", directory)

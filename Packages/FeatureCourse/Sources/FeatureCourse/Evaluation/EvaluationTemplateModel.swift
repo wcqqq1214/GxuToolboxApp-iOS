@@ -37,17 +37,14 @@ public struct EvaluationTemplate: Hashable, Sendable, Identifiable {
     public init(id: Int64? = nil, name: String, answers: [Int] = EvaluationQuestions.defaultAnswers, comment: String = "", updatedAt: Date = .now) {
         self.id = id
         self.name = name
-        self.answers = EvaluationTemplate.normalized(answers)
+        self.answers = Self.normalized(answers)
         self.comment = comment
         self.updatedAt = updatedAt
     }
 
     static func normalized(_ answers: [Int]) -> [Int] {
-        let count = EvaluationQuestions.items.count
-        let levels = EvaluationQuestions.levels.count
-        return (0..<count).map { i in
-            guard i < answers.count, (0..<levels).contains(answers[i]) else { return EvaluationQuestions.defaultLevel }
-            return answers[i]
+        (0..<EvaluationQuestions.items.count).map { i in
+            i < answers.count && EvaluationQuestions.levels.indices.contains(answers[i]) ? answers[i] : EvaluationQuestions.defaultLevel
         }
     }
 }
@@ -62,6 +59,13 @@ struct EvaluationTemplateRecord: Codable, FetchableRecord, MutablePersistableRec
     var updatedAt: Date
 
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+
+    var template: EvaluationTemplate {
+        let answers = ErrorLog.shared.attempt("cache", "解码评教模板失败") {
+            try GxuJSON.decode([Int].self, from: Data(answersJSON.utf8))
+        } ?? []
+        return EvaluationTemplate(id: id, name: name, answers: answers, comment: comment, updatedAt: updatedAt)
+    }
 }
 
 public struct EvaluationTemplateRepository: Sendable {
@@ -85,9 +89,10 @@ public struct EvaluationTemplateRepository: Sendable {
 
     public func list(studentId: String) async throws -> [EvaluationTemplate] {
         try await database.writer.read { db in
-            let decoder = JSONDecoder()
-            return try EvaluationTemplateRecord.filter(Column("studentId") == studentId).order(Column("updatedAt").desc, Column("id").desc)
-                .fetchAll(db).map { Self.template($0, decoder: decoder) }
+            try EvaluationTemplateRecord.filter(Column("studentId") == studentId)
+                .order(Column("updatedAt").desc, Column("id").desc)
+                .fetchAll(db)
+                .map(\.template)
         }
     }
 
@@ -95,21 +100,20 @@ public struct EvaluationTemplateRepository: Sendable {
     public func save(_ template: EvaluationTemplate, studentId: String, now: Date = .now) async throws -> EvaluationTemplate {
         let name = template.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw GxuError.invalidData("请输入模板名称") }
-        let json = String(decoding: try JSONEncoder().encode(EvaluationTemplate.normalized(template.answers)), as: UTF8.self)
+        let json = String(decoding: try GxuJSON.encode(EvaluationTemplate.normalized(template.answers)), as: UTF8.self)
         return try await database.writer.write { db in
             var clashQuery = EvaluationTemplateRecord.filter(Column("studentId") == studentId && Column("name") == name)
             if let id = template.id { clashQuery = clashQuery.filter(Column("id") != id) }
-            let clash = try clashQuery.fetchOne(db)
-            if clash != nil { throw GxuError.invalidData("已经有叫「\(name)」的模板") }
+            if try clashQuery.fetchOne(db) != nil { throw GxuError.invalidData("已经有叫「\(name)」的模板") }
             var record = EvaluationTemplateRecord(id: template.id, studentId: studentId, name: name, answersJSON: json, comment: template.comment, updatedAt: now)
-            if template.id != nil {
-                guard try EvaluationTemplateRecord.filter(Column("id") == template.id && Column("studentId") == studentId).fetchOne(db) != nil
+            if let id = template.id {
+                guard try EvaluationTemplateRecord.filter(Column("id") == id && Column("studentId") == studentId).fetchOne(db) != nil
                 else { throw GxuError.invalidData("模板不存在") }
                 try record.update(db)
             } else {
                 try record.insert(db)
             }
-            return Self.template(record)
+            return record.template
         }
     }
 
@@ -117,10 +121,5 @@ public struct EvaluationTemplateRepository: Sendable {
         try await database.writer.write { db in
             _ = try EvaluationTemplateRecord.filter(Column("id") == id && Column("studentId") == studentId).deleteAll(db)
         }
-    }
-
-    private static func template(_ r: EvaluationTemplateRecord, decoder: JSONDecoder = JSONDecoder()) -> EvaluationTemplate {
-        let answers = ErrorLog.shared.attempt("cache", "解码评教模板失败") { try decoder.decode([Int].self, from: Data(r.answersJSON.utf8)) } ?? []
-        return EvaluationTemplate(id: r.id, name: r.name, answers: answers, comment: r.comment, updatedAt: r.updatedAt)
     }
 }

@@ -25,10 +25,6 @@ public enum WidgetBridge {
                 continuation.yield(())
             }
         }
-        defer {
-            foreground.cancel()
-            continuation.finish()
-        }
         let (accountChanges, accountContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         func observeAccount() {
             withObservationTracking {
@@ -38,18 +34,17 @@ public enum WidgetBridge {
                 accountContinuation.yield(())
             }
         }
-
         observeAccount()
         let accountObserver = Task {
             for await _ in accountChanges {
                 observeAccount()
-                if clearActiveAccountIfChanged(services: services) {
-                    WidgetCenter.shared.reloadAllTimelines()
-                }
+                if clearActiveAccountIfChanged(services: services) { WidgetCenter.shared.reloadAllTimelines() }
                 continuation.yield(())
             }
         }
         defer {
+            foreground.cancel()
+            continuation.finish()
             accountObserver.cancel()
             accountContinuation.finish()
         }
@@ -69,9 +64,7 @@ public enum WidgetBridge {
         let refreshID = UUID()
         refreshIDs[key] = refreshID
         defer { if refreshIDs[key] == refreshID { refreshIDs[key] = nil } }
-        if clearActiveAccountIfChanged(services: services) {
-            WidgetCenter.shared.reloadAllTimelines()
-        }
+        if clearActiveAccountIfChanged(services: services) { WidgetCenter.shared.reloadAllTimelines() }
         guard let studentId = services.accounts.studentId else {
             await ClassActivityController.shared.endAll()
             return
@@ -81,19 +74,13 @@ public enum WidgetBridge {
         guard !Task.isCancelled, refreshIDs[key] == refreshID, services.accounts.studentId == studentId,
               services.accounts.unifiedUsername == unifiedUsername else { return }
         let newHadClassesDay: Date? = hasClassesToday ? Calendar.current.startOfDay(for: now) : nil
-        let previousStudent = services.shared.value(WidgetShared.activeStudentIdKey)
-        let previousHadClasses = services.shared.value(WidgetShared.hadClassesDayKey)
-        let previousSnapshot = services.shared.value(ScheduleKit.widgetSnapshotKey(studentId: studentId))
-        let isUnchanged = previousStudent == studentId
-            && previousHadClasses == newHadClassesDay
-            && previousSnapshot.map { prev in
+        let isUnchanged = services.shared.value(WidgetShared.activeStudentIdKey) == studentId
+            && services.shared.value(WidgetShared.hadClassesDayKey) == newHadClassesDay
+            && (services.shared.value(ScheduleKit.widgetSnapshotKey(studentId: studentId)).map { prev in
                 Calendar.current.isDate(prev.refreshedAt, inSameDayAs: now)
-                    && prev.state == snapshot.state
-                    && prev.today == snapshot.today
-                    && prev.tomorrow == snapshot.tomorrow
-                    && prev.next == snapshot.next
-                    && prev.nextRefreshAt == snapshot.nextRefreshAt
-            } ?? false
+                    && (prev.state, prev.today, prev.tomorrow, prev.next, prev.nextRefreshAt)
+                    == (snapshot.state, snapshot.today, snapshot.tomorrow, snapshot.next, snapshot.nextRefreshAt)
+            } ?? false)
         if !isUnchanged {
             services.shared.set(snapshot, for: ScheduleKit.widgetSnapshotKey(studentId: studentId))
             services.shared.set(newHadClassesDay, for: WidgetShared.hadClassesDayKey)
@@ -126,18 +113,18 @@ extension WidgetBridge {
     static func runDemo(services: AppServices) async {
         let cal = Calendar.current
         let now = Date.now
-        func course(_ name: String, _ room: String, _ teacher: String, from start: TimeInterval, length: TimeInterval) -> WidgetCourse {
-            WidgetCourse.make(name: name, room: room, teacher: teacher, startsAt: now.addingTimeInterval(start), endsAt: now.addingTimeInterval(start + length))
+        func course(_ name: String, _ room: String, _ teacher: String = "", base: Date = now, from start: TimeInterval, length: TimeInterval = 100 * 60) -> WidgetCourse {
+            WidgetCourse.make(name: name, room: room, teacher: teacher, startsAt: base.addingTimeInterval(start), endsAt: base.addingTimeInterval(start + length))
         }
         let tomorrowStart = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))!
         let tomorrow = [
-            WidgetCourse.make(name: "英语", room: "东1-102", startsAt: tomorrowStart.addingTimeInterval(8 * 3600), endsAt: tomorrowStart.addingTimeInterval(9 * 3600 + 40 * 60)),
-            WidgetCourse.make(name: "数据结构", room: "西3-406", startsAt: tomorrowStart.addingTimeInterval(10 * 3600), endsAt: tomorrowStart.addingTimeInterval(11 * 3600 + 40 * 60)),
+            course("英语", "东1-102", base: tomorrowStart, from: 8 * 3600),
+            course("数据结构", "西3-406", base: tomorrowStart, from: 10 * 3600),
         ]
         let today = [
-            course("高等数学", "西3-406", "张老师", from: -25 * 60, length: 100 * 60),
-            course("大学物理", "东2-201", "李老师", from: 3 * 3600, length: 100 * 60),
-            course("计算机网络", "西1-305", "王老师", from: 5 * 3600, length: 100 * 60),
+            course("高等数学", "西3-406", "张老师", from: -25 * 60),
+            course("大学物理", "东2-201", "李老师", from: 3 * 3600),
+            course("计算机网络", "西1-305", "王老师", from: 5 * 3600),
         ]
         let snapshot = NextCourses.make(today: today, tomorrow: tomorrow, next: today[1], refreshedAt: now)
         services.shared.set("demo", for: WidgetShared.activeStudentIdKey)

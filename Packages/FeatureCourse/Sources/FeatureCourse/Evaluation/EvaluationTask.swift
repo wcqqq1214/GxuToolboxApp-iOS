@@ -40,7 +40,7 @@ public struct EvaluationTask: Decodable, Sendable, Hashable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func text(_ a: CodingKeys, _ b: CodingKeys) -> String {
-            ((try? c.decodeIfPresent(String.self, forKey: a)) ?? nil) ?? ((try? c.decodeIfPresent(String.self, forKey: b)) ?? nil) ?? ""
+            (try? c.decode(String.self, forKey: a)) ?? (try? c.decode(String.self, forKey: b)) ?? ""
         }
         teacherName = text(.teacherName, .jzgmc)
         courseName = text(.courseName, .kcmc)
@@ -75,7 +75,7 @@ public struct EvaluationSummary: Equatable, Sendable {
 
 public struct EvaluationAPI: Sendable {
     public static func message(for error: GxuError) -> String {
-        if case .http(let status, _) = error, status == 404 {
+        if case .http(404, _) = error {
             return "评教列表服务暂未开放（后端还没有这个接口），请先在教务系统里查看评教。"
         }
         return error.userMessage

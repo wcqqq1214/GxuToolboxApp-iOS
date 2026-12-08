@@ -55,8 +55,7 @@ public struct ClassProgressBar: View {
     }
 
     public var body: some View {
-        let now = Date.now
-        switch ClassActivityText.phase(state, isStale: isStale, now: now) {
+        switch ClassActivityText.phase(state, isStale: isStale) {
         case .before:
             EmptyView()
         case .during:
@@ -87,11 +86,6 @@ public struct LockScreenClassView: View {
         self.previewProgress = previewProgress
     }
 
-    private static func hm(_ date: Date) -> String {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -107,7 +101,7 @@ public struct LockScreenClassView: View {
                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             ClassProgressBar(state: state, isStale: isStale, previewProgress: previewProgress)
             if let following = state.followingName, let at = state.followingStartsAt, ClassActivityText.phase(state, isStale: isStale) == .during {
-                Text("之后 \(Self.hm(at)) \(following)")
+                Text("之后 \(formatHourMinute(at)) \(following)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }

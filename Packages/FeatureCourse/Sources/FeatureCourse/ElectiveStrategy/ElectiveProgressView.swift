@@ -23,23 +23,32 @@ final class ElectiveProgressModel {
         raw = progress
         guard let progress else { data = nil; confirmed = [:]; unresolved = [:]; return }
         let r = ElectiveReviewResolver.resolve(progress, scores: scores)
-        data = r.progress; confirmed = r.confirmed; unresolved = r.unresolved
+        data = r.progress
+        confirmed = r.confirmed
+        unresolved = r.unresolved
+    }
+
+    private func reviewScores(for progress: ElectiveProgress?, studentId: String, examRepo: ExamRepository, fetchRemote: Bool) async -> [Score]? {
+        guard let progress, progress.courses.contains(where: { $0.status == .review }) else { return nil }
+        if fetchRemote, let remote = try? await ScoreAPI(backend: services.backend).allScores() {
+            try? await examRepo.replaceAllScores(remote, studentId: studentId)
+            return remote
+        }
+        return try? await examRepo.allScores(studentId: studentId)
     }
 
     func load() async {
         generation += 1
         let version = generation
         guard let studentId = services.accounts.studentId?.trimmingCharacters(in: .whitespaces), !studentId.isEmpty else {
-            data = nil; error = "未找到当前教务账号，请先登录"; return
+            data = nil
+            error = "未找到当前教务账号，请先登录"
+            return
         }
         let examRepo = ExamRepository(database: services.database)
         if raw?.studentId != studentId {
             let cached = ElectiveProgressCache.load(services.shared, studentId: studentId)
-            let cachedScores: [Score]? = if let cached, cached.courses.contains(where: { $0.status == .review }) {
-                try? await examRepo.allScores(studentId: studentId)
-            } else {
-                nil
-            }
+            let cachedScores = await reviewScores(for: cached, studentId: studentId, examRepo: examRepo, fetchRemote: false)
             guard version == generation else { return }
             show(cached, scores: cachedScores)
             isCached = data != nil
@@ -51,17 +60,7 @@ final class ElectiveProgressModel {
             let result = try await ElectiveProgressAPI(backend: services.backend).fetch(studentId: studentId)
             guard version == generation else { return }
             try? ElectiveProgressCache.save(services.shared, result, studentId: studentId)
-            let scores: [Score]?
-            if result.courses.contains(where: { $0.status == .review }) {
-                if let remoteScores = try? await ScoreAPI(backend: services.backend).allScores() {
-                    try? await examRepo.replaceAllScores(remoteScores, studentId: studentId)
-                    scores = remoteScores
-                } else {
-                    scores = try? await examRepo.allScores(studentId: studentId)
-                }
-            } else {
-                scores = nil
-            }
+            let scores = await reviewScores(for: result, studentId: studentId, examRepo: examRepo, fetchRemote: true)
             guard version == generation else { return }
             show(result, scores: scores)
             isCached = false
@@ -69,7 +68,7 @@ final class ElectiveProgressModel {
         } catch {
             guard version == generation else { return }
             isCached = data != nil
-            self.error = ((error as? GxuError) ?? .network(error.localizedDescription)).userMessage
+            self.error = error.gxuUserMessage
         }
     }
 }
@@ -88,18 +87,13 @@ public struct ElectiveStrategyView: View {
 
         var body: some View {
             List {
-                if let error = model.error {
-                    if model.data == nil {
-                        GxuErrorView(error) { Task { await model.load() } }.listRowBackground(Color.clear)
-                    } else {
-                        GxuStaleBanner(updatedAt: model.data?.computedDate, message: "\(error)（已保留上次查询结果）")
-                            .listRowBackground(Color.clear)
-                    }
-                }
+                ListLoadStatus(
+                    error: model.error, staleMessage: model.error.map { "\($0)（已保留上次查询结果）" },
+                    updatedAt: model.data?.computedDate, isEmpty: model.data == nil, isLoading: model.isLoading,
+                    loadingText: "正在查询校选课修读进度…"
+                ) { Task { await model.load() } }
                 if let data = model.data {
                     content(data)
-                } else if model.isLoading {
-                    GxuLoadingView("正在查询校选课修读进度…").frame(minHeight: 240).listRowBackground(Color.clear)
                 }
             }
             .navigationTitle("选课策略")
@@ -187,9 +181,10 @@ private struct CourseRow: View {
                 Spacer()
                 Text(statusText).font(.subheadline).foregroundStyle(statusColor)
             }
-            Text([course.credit.map { "\(ElectiveStrategy.number($0)) 学分" } ?? "学分待核对",
-                  course.counted ? "已计入 \(ElectiveStrategy.number(course.countedCredits)) 学分" : (course.excludedReason ?? "暂未计入学分")]
-                .joined(separator: " · "))
+            Text([
+                course.credit.map { "\(ElectiveStrategy.number($0)) 学分" } ?? "学分待核对",
+                course.counted ? "已计入 \(ElectiveStrategy.number(course.countedCredits)) 学分" : (course.excludedReason ?? "暂未计入学分"),
+            ].joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
             if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             if !course.teachers.isEmpty { Text("教师：" + course.teachers.joined(separator: "、")).font(.caption).foregroundStyle(.secondary) }

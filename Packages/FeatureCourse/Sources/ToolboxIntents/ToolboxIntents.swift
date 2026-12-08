@@ -12,11 +12,10 @@ public struct ToolboxIntentsPackage: AppIntentsPackage {}
 enum IntentEnvironment {
     static func open() throws -> (studentId: String, database: AppDatabase) {
         let shared = UserDefaultsSharedStore()
-        guard let studentId = shared.value(WidgetShared.activeStudentIdKey)
-            ?? KeychainCredentialStore().load(.jw)?.username
-        else { throw IntentFailure.notSignedIn }
-        let database = try AppDatabase.openReadOnly()
-        return (studentId, database)
+        guard let studentId = shared.value(WidgetShared.activeStudentIdKey) ?? KeychainCredentialStore().load(.jw)?.username else {
+            throw IntentFailure.notSignedIn
+        }
+        return (studentId, try AppDatabase.openReadOnly())
     }
 }
 
@@ -31,14 +30,14 @@ enum IntentFailure: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
-private func coursesDialog(offset: Int, name: String) async throws -> (String, [WidgetCourse]) {
+private func coursesDialog(offset: Int, name: String) async throws -> String {
     let (studentId, database) = try IntentEnvironment.open()
     let calendar = Calendar.current
     let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: .now)) ?? .now
     do {
         let username = KeychainCredentialStore().load(.unified)?.username
         let courses = try await ScheduleQuery.courses(on: day, studentId: studentId, database: database, unifiedUsername: username)
-        return (ScheduleQuery.describe(dayName: name, courses: courses), courses)
+        return ScheduleQuery.describe(dayName: name, courses: courses)
     } catch {
         throw IntentFailure.noSchedule
     }
@@ -51,7 +50,7 @@ public struct TodayCoursesIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let (text, _) = try await coursesDialog(offset: 0, name: "今天")
+        let text = try await coursesDialog(offset: 0, name: "今天")
         return .result(value: text, dialog: IntentDialog(stringLiteral: text))
     }
 }
@@ -63,7 +62,7 @@ public struct TomorrowCoursesIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let (text, _) = try await coursesDialog(offset: 1, name: "明天")
+        let text = try await coursesDialog(offset: 1, name: "明天")
         return .result(value: text, dialog: IntentDialog(stringLiteral: text))
     }
 }

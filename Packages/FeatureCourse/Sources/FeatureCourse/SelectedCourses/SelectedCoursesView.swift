@@ -1,7 +1,94 @@
+import ExamKit
+import Foundation
 import GxuAuth
 import GxuDesign
 import GxuFoundation
+import Observation
 import SwiftUI
+
+@MainActor @Observable
+final class SelectedCoursesViewModel {
+    var scope: SelectedCourseScope = .all
+    private(set) var courses: [SelectedCourse] = []
+    private(set) var years: [Int] = TermOptions.years(enrollmentYear: nil)
+    private(set) var isLoading = false
+    private(set) var error: GxuError?
+    private var hasContext = false
+    private var loadVersion = 0
+
+    private let api: SelectedCourseAPI
+    private let repo: SelectedCourseRepository
+    private let services: AppServices
+
+    init(services: AppServices) {
+        self.services = services
+        api = SelectedCourseAPI(backend: services.backend)
+        repo = SelectedCourseRepository(database: services.database)
+    }
+
+    func resolveYears() async {
+        guard !hasContext else { return }
+        hasContext = true
+        years = await resolveTermContext(services: services).years
+    }
+
+    func load() async {
+        guard let studentId = services.accounts.studentId else {
+            error = .notLoggedIn(.jw)
+            return
+        }
+        let scope = scope
+        loadVersion += 1
+        let version = loadVersion
+        error = nil
+        isLoading = true
+        defer { if version == loadVersion { isLoading = false } }
+
+        let cached = (try? await repo.list(studentId: studentId, scope: scope)) ?? []
+        guard version == loadVersion else { return }
+        courses = cached
+        if case .term(let t) = scope, !t.isBackendQueryable { return }
+        do {
+            let remote = try await api.list(scope)
+            guard !Task.isCancelled, version == loadVersion else { return }
+            switch scope {
+            case .all: try await repo.replaceAll(remote, studentId: studentId)
+            case .term(let t): try await repo.replaceTerm(remote, studentId: studentId, term: t)
+            }
+            let stored = (try? await repo.list(studentId: studentId, scope: scope)) ?? remote
+            guard version == loadVersion else { return }
+            courses = stored
+        } catch is CancellationError {
+            return
+        } catch {
+            guard version == loadVersion else { return }
+            self.error = error.gxuError
+        }
+    }
+}
+
+struct SelectedCourseGroup: Equatable, Identifiable {
+    var year: Int
+    var term: Int
+    var courses: [SelectedCourse]
+    var id: String { "\(year)-\(term)" }
+    var credits: Double { courses.reduce(0) { $0 + $1.credit } }
+    var title: String { Self.termTitle(year: year, term: term) }
+
+    static func termTitle(year: Int, term: Int) -> String {
+        "\(year)–\(year + 1) \(term == 1 ? "秋季" : term == 2 ? "春季" : "小学期")"
+    }
+
+    static func group(_ courses: [SelectedCourse], matching keyword: String = "") -> [SelectedCourseGroup] {
+        let key = keyword.trimmingCharacters(in: .whitespaces)
+        let filtered = key.isEmpty ? courses : courses.filter {
+            $0.courseName.localizedCaseInsensitiveContains(key) || $0.teacher.localizedCaseInsensitiveContains(key) || $0.system.localizedCaseInsensitiveContains(key)
+        }
+        return Dictionary(grouping: filtered) { "\($0.year)-\($0.term)" }.values
+            .map { SelectedCourseGroup(year: $0[0].year, term: $0[0].term, courses: $0) }
+            .sorted { ($0.year, $0.term) > ($1.year, $1.term) }
+    }
+}
 
 public struct SelectedCoursesView: View {
     @Environment(\.services) private var services
@@ -14,31 +101,17 @@ public struct SelectedCoursesView: View {
         @State private var model: SelectedCoursesViewModel
         @State private var keyword = ""
 
-        init(services: AppServices) {
-            _model = State(initialValue: SelectedCoursesViewModel(services: services))
-        }
-
-        private var groups: [SelectedCourseGroup] { SelectedCourseGroup.group(model.courses, matching: keyword) }
+        init(services: AppServices) { _model = State(initialValue: SelectedCoursesViewModel(services: services)) }
 
         var body: some View {
-            let groups = self.groups
+            let groups = SelectedCourseGroup.group(model.courses, matching: keyword)
             List {
-                if let error = model.error {
-                    if model.courses.isEmpty {
-                        GxuErrorView(error.userMessage) { Task { await model.load() } }.listRowBackground(Color.clear)
-                    } else {
-                        GxuStaleBanner(updatedAt: nil, message: error.userMessage)
-                            .listRowBackground(Color.clear)
-                    }
-                }
-                if model.courses.isEmpty {
-                    if model.isLoading {
-                        GxuLoadingView("正在查询已选课程…").frame(minHeight: 240).listRowBackground(Color.clear)
-                    } else if model.error == nil {
-                        GxuEmptyView("暂无已选课程", systemImage: "books.vertical").listRowBackground(Color.clear)
-                    }
-                } else if groups.isEmpty {
-                    GxuEmptyView("没有匹配的课程", systemImage: "magnifyingglass").listRowBackground(Color.clear)
+                ListLoadStatus(
+                    error: model.error?.userMessage, isEmpty: model.courses.isEmpty, isLoading: model.isLoading,
+                    loadingText: "正在查询已选课程…", empty: ("暂无已选课程", "books.vertical", nil)
+                ) { Task { await model.load() } }
+                if !model.courses.isEmpty && groups.isEmpty {
+                    GxuEmptyView("没有匹配的课程", systemImage: "magnifyingglass").gxuClearListRow()
                 }
                 ForEach(groups) { group in
                     Section {
@@ -78,7 +151,7 @@ public struct SelectedCoursesView: View {
         private var scopeTitle: String {
             switch model.scope {
             case .all: "全部学期"
-            case .term(let t): "\(t.year)–\(t.year + 1) \(t.term == 1 ? "秋季" : "春季")"
+            case .term(let t): SelectedCourseGroup.termTitle(year: t.year, term: t.term)
             }
         }
     }

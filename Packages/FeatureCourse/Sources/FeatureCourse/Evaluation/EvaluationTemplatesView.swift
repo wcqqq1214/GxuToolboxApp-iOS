@@ -7,7 +7,6 @@ import SwiftUI
 @MainActor @Observable
 final class EvaluationTemplatesModel {
     private(set) var templates: [EvaluationTemplate] = []
-    private(set) var error: GxuError?
     private let repo: EvaluationTemplateRepository
     private let services: AppServices
 
@@ -30,7 +29,7 @@ final class EvaluationTemplatesModel {
             await load()
             return nil
         } catch {
-            return ((error as? GxuError) ?? .network(error.localizedDescription)).userMessage
+            return error.gxuUserMessage
         }
     }
 
@@ -58,7 +57,7 @@ public struct EvaluationTemplatesView: View {
             List {
                 if model.templates.isEmpty {
                     GxuEmptyView("还没有评教模板", systemImage: "doc.text", message: "模板记录每道题的等级和评语，评教时可以直接套用。")
-                        .listRowBackground(Color.clear)
+                        .gxuClearListRow()
                 }
                 ForEach(model.templates) { template in
                     Button { editing = template } label: {
@@ -103,7 +102,7 @@ private struct TemplateEditor: View {
                         if level >= 0 { template.answers = Array(repeating: level, count: template.answers.count) }
                     })) {
                         Text("选择等级").tag(-1)
-                        ForEach(EvaluationQuestions.levels.indices, id: \.self) { Text(EvaluationQuestions.levels[$0]).tag($0) }
+                        levelOptions
                     }
                 }
                 ForEach(Array(sections.enumerated()), id: \.offset) { index, range in
@@ -111,10 +110,8 @@ private struct TemplateEditor: View {
                         ForEach(range, id: \.self) { question in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(EvaluationQuestions.items[question]).font(.subheadline)
-                                Picker("等级", selection: $template.answers[question]) {
-                                    ForEach(EvaluationQuestions.levels.indices, id: \.self) { Text(EvaluationQuestions.levels[$0]).tag($0) }
-                                }
-                                .pickerStyle(.menu)
+                                Picker("等级", selection: $template.answers[question]) { levelOptions }
+                                    .pickerStyle(.menu)
                             }
                         }
                     }
@@ -135,6 +132,10 @@ private struct TemplateEditor: View {
                 }
             }
         }
+    }
+
+    private var levelOptions: some View {
+        ForEach(EvaluationQuestions.levels.indices, id: \.self) { Text(EvaluationQuestions.levels[$0]).tag($0) }
     }
 
     private var sections: [Range<Int>] {

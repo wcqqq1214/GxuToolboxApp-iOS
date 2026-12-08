@@ -47,7 +47,6 @@ public enum ScheduleTimeline {
     ) -> ScheduleWidgetEntry {
         let day = calendar.startOfDay(for: date)
         let nextDay = calendar.date(byAdding: .day, value: 1, to: day) ?? day
-
         let coverageEnd = calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: snapshot.refreshedAt)) ?? day
         let isStale = day >= coverageEnd
 
@@ -57,15 +56,12 @@ public enum ScheduleTimeline {
         let tomorrow = all.filter { calendar.isDate($0.startsAt, inSameDayAs: nextDay) }
         let next = all.first { $0.startsAt > date }
 
-        let phase: ScheduleWidgetEntry.Phase
-        if isStale { phase = .stale }
-        else if current != nil { phase = .inClass }
-        else if !upcoming.isEmpty { phase = .waiting }
-        else { phase = .finished }
+        let phase: ScheduleWidgetEntry.Phase = isStale ? .stale : current != nil ? .inClass : !upcoming.isEmpty ? .waiting : .finished
 
         return ScheduleWidgetEntry(
             date: date, phase: phase, current: isStale ? nil : current, upcoming: isStale ? [] : upcoming,
-            tomorrow: isStale ? [] : tomorrow, next: next, hadClassesToday: !today.isEmpty || (hadClassesOn.map { calendar.isDate($0, inSameDayAs: date) } ?? false)
+            tomorrow: isStale ? [] : tomorrow, next: next,
+            hadClassesToday: !today.isEmpty || (hadClassesOn.map { calendar.isDate($0, inSameDayAs: date) } ?? false)
         )
     }
 
@@ -86,18 +82,20 @@ public enum ScheduleTimeline {
             if let midnight = calendar.date(byAdding: .day, value: offset, to: base), midnight > now { boundaries.insert(midnight) }
         }
         let dates = [now] + boundaries.sorted().prefix(maxEntries - 1)
-        let entries = dates.map { entry(at: $0, all: all, snapshot: snapshot, calendar: calendar, hadClassesOn: hadClassesOn) }
-        return (entries, dates.last ?? now)
+        return (dates.map { entry(at: $0, all: all, snapshot: snapshot, calendar: calendar, hadClassesOn: hadClassesOn) }, dates.last ?? now)
     }
 
     private static func uniqueCourses(_ snapshot: NextCourses) -> [WidgetCourse] {
         var seen = Set<String>()
-        var result: [WidgetCourse] = []
-        for course in snapshot.today + snapshot.tomorrow + (snapshot.next.map { [$0] } ?? []) where seen.insert(course.id).inserted {
-            result.append(course)
-        }
-        return result.sorted { ($0.startsAt, $0.id) < ($1.startsAt, $1.id) }
+        return (snapshot.today + snapshot.tomorrow + (snapshot.next.map { [$0] } ?? []))
+            .filter { seen.insert($0.id).inserted }
+            .sorted { ($0.startsAt, $0.id) < ($1.startsAt, $1.id) }
     }
+}
+
+func formatHourMinute(_ date: Date, calendar: Calendar = .current) -> String {
+    let c = calendar.dateComponents([.hour, .minute], from: date)
+    return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
 }
 
 public extension WidgetCourse {
@@ -106,5 +104,27 @@ public extension WidgetCourse {
         var hash: UInt64 = 14695981039346656037
         for byte in name.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         return colors[Int(hash % UInt64(colors.count))]
+    }
+
+    static func make(
+        name: String, room: String = "", teacher: String = "", startsAt: Date, endsAt: Date,
+        index: String = "1-2", calendar: Calendar = .current
+    ) -> WidgetCourse {
+        let day = calendar.dateComponents([.year, .month, .day], from: startsAt)
+        return WidgetCourse(
+            name: name, beginTime: formatHourMinute(startsAt, calendar: calendar), endTime: formatHourMinute(endsAt, calendar: calendar),
+            index: index, teacher: teacher, room: room,
+            date: String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0),
+            startsAt: startsAt, endsAt: endsAt
+        )
+    }
+}
+
+public extension NextCourses {
+    static func make(
+        today: [WidgetCourse], tomorrow: [WidgetCourse] = [], next: WidgetCourse? = nil,
+        refreshedAt: Date, state: ScheduleDataState = .ready
+    ) -> NextCourses {
+        NextCourses(state: state, today: today, tomorrow: tomorrow, next: next, nextRefreshAt: nil, refreshedAt: refreshedAt)
     }
 }

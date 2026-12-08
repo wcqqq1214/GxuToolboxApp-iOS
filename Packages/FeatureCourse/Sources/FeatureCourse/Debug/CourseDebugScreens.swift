@@ -13,9 +13,7 @@ public enum CourseDebugScreens {
     public static func handles(_ name: String) -> Bool { name.hasPrefix("c-") && !name.hasPrefix("c-attendance") && !name.hasPrefix("c-teacher") }
 
     @MainActor
-    public static func view(for name: String) -> some View {
-        PushedScreen(name: name)
-    }
+    public static func view(for name: String) -> some View { PushedScreen(name: name) }
 
     private struct PushedScreen: View {
         let name: String
@@ -31,7 +29,9 @@ public enum CourseDebugScreens {
                     let repo = EvaluationTemplateRepository(database: CourseDebugScreens.services.database)
                     _ = try? await repo.save(EvaluationTemplate(name: "全部满意", comment: "老师讲课认真，收获很大。"), studentId: "2025000000")
                     var mixed = EvaluationTemplate(name: "有选择地打分", answers: EvaluationQuestions.defaultAnswers)
-                    mixed.answers[0] = 0; mixed.answers[1] = 0; mixed.answers[6] = 2
+                    mixed.answers[0] = 0
+                    mixed.answers[1] = 0
+                    mixed.answers[6] = 2
                     _ = try? await repo.save(mixed, studentId: "2025000000")
                 }
                 path = [name]
@@ -70,24 +70,23 @@ public enum CourseDebugScreens {
 
 struct StubBackend: BackendAPI {
     func get<T: Decodable & Sendable>(_ path: String, query: [String: String], auth: AuthSystem?, as type: T.Type) async throws -> T {
-        let body: String
-        switch path {
-        case "/jw/profile/startDay": body = Self.startDays
-        case "/jw/exam": body = Self.exams
-        case "/jw/evaluation": body = Self.evaluation
-        case "/jw/elective-progress": body = Self.electiveProgress
-        case "/jw/score": body = query["year"] == nil ? Self.allScores : Self.scores
-        case "/jw/selected-courses": body = Self.selected(year: query["year"].flatMap(Int.init), term: query["term"].flatMap(Int.init))
-        case "/jw/score/usual": body = #"[{"name":"平时成绩","ratio":"30","score":"91"},{"name":"期末成绩","ratio":"70","score":"84"},{"name":"总评","ratio":"N/A","score":"86"}]"#
+        let body: String = switch path {
+        case "/jw/profile/startDay": #"[{"year": \#(Self.yearNow()), "term": 1, "day": "\#(Self.day(-60))", "week": 18, "is_current": true}]"#
+        case "/jw/exam": Self.exams
+        case "/jw/evaluation": Self.evaluation
+        case "/jw/elective-progress": Self.electiveProgress
+        case "/jw/score": query["year"] == nil ? Self.allScores : Self.scores
+        case "/jw/selected-courses": Self.selected(year: query["year"].flatMap(Int.init), term: query["term"].flatMap(Int.init))
+        case "/jw/score/usual": #"[{"name":"平时成绩","ratio":"30","score":"91"},{"name":"期末成绩","ratio":"70","score":"84"},{"name":"总评","ratio":"N/A","score":"86"}]"#
         default: throw GxuError.network("调试数据不支持 \(path)")
         }
-        return try JSONDecoder().decode(type, from: Data(#"{"data":\#(body)}"#.utf8))
+        return try GxuJSON.decode(type, from: Data(#"{"data":\#(body)}"#.utf8))
     }
 
     func post<T: Decodable & Sendable, Body: Encodable & Sendable>(_ path: String, body: Body, auth: AuthSystem?, as type: T.Type) async throws -> T {
         guard path == "/jw/profile" else { throw GxuError.network("调试数据不支持 \(path)") }
         let profile = #"{"data":{"student_id":"2025000000","name":"演示同学","college":"计算机与电子信息学院","major":"计算机科学与技术","class_name":"计科251","grade":"2025","study_years":"4"}}"#
-        return try JSONDecoder().decode(type, from: Data(profile.utf8))
+        return try GxuJSON.decode(type, from: Data(profile.utf8))
     }
 
     private static let electiveProgress = #"""
@@ -102,18 +101,16 @@ struct StubBackend: BackendAPI {
      "issues":[{"code":"missing-credit","courseId":"c3","classId":"j3","message":"缺少学分"}],"isQualified":null}
     """#
 
-    private static var dayFormatter: DateFormatter {
+    private static func day(_ offset: Int) -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
-        return f
+        return f.string(from: Calendar.current.date(byAdding: .day, value: offset, to: .now)!)
     }
 
-    private static func day(_ offset: Int) -> String { dayFormatter.string(from: Calendar.current.date(byAdding: .day, value: offset, to: .now)!) }
-
-    private static var startDays: String {
-        let year = Calendar.current.component(.month, from: .now) >= 9 ? Calendar.current.component(.year, from: .now) : Calendar.current.component(.year, from: .now) - 1
-        return #"[{"year": \#(year), "term": 1, "day": "\#(day(-60))", "week": 18, "is_current": true}]"#
+    private static func yearNow() -> Int {
+        let c = Calendar.current.dateComponents([.year, .month], from: .now)
+        return (c.month ?? 1) >= 9 ? (c.year ?? 2025) : (c.year ?? 2025) - 1
     }
 
     private static var exams: String {
@@ -137,8 +134,6 @@ struct StubBackend: BackendAPI {
         ].joined(separator: ",") + "]"
     }
 
-    private static func yearNow() -> Int { Calendar.current.component(.month, from: .now) >= 9 ? Calendar.current.component(.year, from: .now) : Calendar.current.component(.year, from: .now) - 1 }
-
     private static func selected(year only: Int?, term onlyTerm: Int?) -> String {
         let y = yearNow()
         func c(_ id: String, _ name: String, _ credit: String, _ system: String, _ kind: String, year: Int, term: Int, teacher: String = "教师甲", belong: String = "") -> (year: Int, term: Int, json: String) {
@@ -158,31 +153,29 @@ struct StubBackend: BackendAPI {
         return "{\"items\":[" + hit.map(\.json).joined(separator: ",") + "]}"
     }
 
+    private static func scoreItem(_ id: String, _ term: Int, _ year: Int, _ name: String, _ credit: String, _ score: String, teacher: String = "教师", at: String? = nil) -> String {
+        #"{"id":"\#(id)","year":\#(year),"term":\#(term),"course_name":"\#(name)","credit":\#(credit),"score":\#(score),"teacher_name":"\#(teacher)","upload_at":"\#(at ?? "\(day(-3)) 10:21:00")"}"#
+    }
+
     private static var allScores: String {
         let y = yearNow()
-        func item(_ id: String, _ term: Int, _ year: Int, _ name: String, _ credit: String, _ score: String) -> String {
-            #"{"id":"\#(id)","year":\#(year),"term":\#(term),"course_name":"\#(name)","credit":\#(credit),"score":\#(score),"teacher_name":"教师","upload_at":"\#(day(-3)) 10:21:00"}"#
-        }
         return "{\"items\":[" + [
-            item("s7", 1, y, "摄影艺术", "2", "88"),
-            item("s8", 2, y - 1, "创新创业基础", "2", "92"),
-            item("s9", 2, y - 1, "海洋生态概论", "1", "59"),
-            item("s10", 1, y - 1, "科技伦理", "1", "81"),
-            item("s9b", 1, y, "海洋生态概论", "1", "75"),
+            scoreItem("s7", 1, y, "摄影艺术", "2", "88"),
+            scoreItem("s8", 2, y - 1, "创新创业基础", "2", "92"),
+            scoreItem("s9", 2, y - 1, "海洋生态概论", "1", "59"),
+            scoreItem("s10", 1, y - 1, "科技伦理", "1", "81"),
+            scoreItem("s9b", 1, y, "海洋生态概论", "1", "75"),
         ].joined(separator: ",") + "]}"
     }
 
     private static var scores: String {
-        let year = Calendar.current.component(.month, from: .now) >= 9 ? Calendar.current.component(.year, from: .now) : Calendar.current.component(.year, from: .now) - 1
-        func item(_ id: String, _ term: Int, _ name: String, _ credit: String, _ score: String, _ teacher: String, _ at: String) -> String {
-            #"{"id":"\#(id)","year":\#(year),"term":\#(term),"course_name":"\#(name)","credit":\#(credit),"score":\#(score),"teacher_name":"\#(teacher)","upload_at":"\#(at)"}"#
-        }
+        let y = yearNow()
         return "{\"items\":[" + [
-            item("s1", 1, "高等数学", "5", "91", "教师甲", "\(day(-3)) 10:21:00"),
-            item("s2", 1, "大学英语", "3", "78", "教师丙", "\(day(-4)) 16:02:11"),
-            item("s3", 1, "程序设计基础", "3.5", "58", "教师乙", "\(day(-6)) 09:40:30"),
-            item("s4", 1, "线性代数", "3", "86.5", "教师戊", "\(day(-8)) 14:12:00"),
-            item("s5", 1, "体育", "1", "95", "教师庚", "\(day(-9)) 18:30:00"),
+            scoreItem("s1", 1, y, "高等数学", "5", "91", teacher: "教师甲", at: "\(day(-3)) 10:21:00"),
+            scoreItem("s2", 1, y, "大学英语", "3", "78", teacher: "教师丙", at: "\(day(-4)) 16:02:11"),
+            scoreItem("s3", 1, y, "程序设计基础", "3.5", "58", teacher: "教师乙", at: "\(day(-6)) 09:40:30"),
+            scoreItem("s4", 1, y, "线性代数", "3", "86.5", teacher: "教师戊", at: "\(day(-8)) 14:12:00"),
+            scoreItem("s5", 1, y, "体育", "1", "95", teacher: "教师庚", at: "\(day(-9)) 18:30:00"),
         ].joined(separator: ",") + "]}"
     }
 }

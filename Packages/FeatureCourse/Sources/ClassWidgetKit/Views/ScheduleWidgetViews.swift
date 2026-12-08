@@ -15,29 +15,37 @@ public struct ScheduleWidgetView: View {
     }
 
     public var body: some View {
-        Group {
-            switch family {
-            case .systemSmall: SmallView(entry: entry)
-            case .systemMedium: MediumView(entry: entry)
-            case .systemLarge: LargeView(entry: entry)
-            case .accessoryRectangular: RectangularView(entry: entry)
-            case .accessoryInline: InlineView(entry: entry)
-            default: SmallView(entry: entry)
+        content
+            .containerBackground(for: .widget) { Color(uiColor: .secondarySystemBackground) }
+            .widgetURL(URL(string: "gxutool://schedule"))
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch family {
+        case .accessoryRectangular: RectangularView(entry: entry)
+        case .accessoryInline: InlineView(entry: entry)
+        default:
+            if entry.message != nil {
+                MessageView(entry: entry)
+            } else {
+                switch family {
+                case .systemMedium: MediumView(entry: entry)
+                case .systemLarge: LargeView(entry: entry)
+                default: FocusView(entry: entry)
+                }
             }
         }
-        .containerBackground(for: .widget) { Color(uiColor: .secondarySystemBackground) }
-        .widgetURL(URL(string: "gxutool://schedule"))
     }
 }
-
 
 private extension ScheduleWidgetEntry {
     var headline: String {
         switch phase {
-        case .unavailable, .stale: return "课表"
-        case .inClass: return "正在上课"
-        case .waiting: return "下一节"
-        case .finished: return next == nil ? "课表" : (hadClassesToday ? "今天的课已上完" : "今天没有课")
+        case .unavailable, .stale: "课表"
+        case .inClass: "正在上课"
+        case .waiting: "下一节"
+        case .finished: next == nil ? "课表" : (hadClassesToday ? "今天的课已上完" : "今天没有课")
         }
     }
 
@@ -52,12 +60,9 @@ private extension ScheduleWidgetEntry {
 
     var message: String? {
         switch phase {
-        case .unavailable(let state):
-            switch state {
-            case .missingSchedule: "打开西大工具箱同步课表"
-            case .missingStartDay: "暂时无法确定教学周"
-            default: "课表暂不可用"
-            }
+        case .unavailable(.missingSchedule): "打开西大工具箱同步课表"
+        case .unavailable(.missingStartDay): "暂时无法确定教学周"
+        case .unavailable: "课表暂不可用"
         case .stale: "打开西大工具箱更新课表"
         default: nil
         }
@@ -66,16 +71,22 @@ private extension ScheduleWidgetEntry {
 
 private func timeRange(_ c: WidgetCourse) -> String { "\(c.beginTime)–\(c.endTime)" }
 
+private func weekdayName(_ date: Date, calendar: Calendar = .current) -> String {
+    WeekdayName.full((calendar.component(.weekday, from: date) + 5) % 7 + 1)
+}
+
 private func dayPrefixed(_ c: WidgetCourse, relativeTo date: Date) -> String {
     let cal = Calendar.current
     if cal.isDate(c.startsAt, inSameDayAs: date) { return timeRange(c) }
     if let tomorrow = cal.date(byAdding: .day, value: 1, to: date), cal.isDate(c.startsAt, inSameDayAs: tomorrow) {
         return "明天 \(timeRange(c))"
     }
-    let weekday = (cal.component(.weekday, from: c.startsAt) + 5) % 7 + 1
-    return "\(WeekdayName.full(weekday)) \(timeRange(c))"
+    return "\(weekdayName(c.startsAt, calendar: cal)) \(timeRange(c))"
 }
 
+private func sectionLabel(_ title: String) -> some View {
+    Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+}
 
 private struct StatusLabel: View {
     var entry: ScheduleWidgetEntry
@@ -167,29 +178,14 @@ private struct CourseRow: View {
     }
 }
 
-
-private struct SmallView: View {
-    var entry: ScheduleWidgetEntry
-    var body: some View {
-        if entry.message != nil { MessageView(entry: entry) } else { FocusView(entry: entry) }
-    }
-}
-
 private struct MediumView: View {
     var entry: ScheduleWidgetEntry
 
-    private var rest: [WidgetCourse] {
-        entry.upcoming.filter { $0.id != entry.focus?.id }
-    }
-
-    private var tomorrowPreview: WidgetCourse? {
-        entry.tomorrow.first { $0.id != entry.focus?.id }
-    }
+    private var rest: [WidgetCourse] { entry.upcoming.filter { $0.id != entry.focus?.id } }
+    private var tomorrowPreview: WidgetCourse? { entry.tomorrow.first { $0.id != entry.focus?.id } }
 
     var body: some View {
-        if entry.message != nil {
-            MessageView(entry: entry)
-        } else if entry.phase == .finished, tomorrowPreview == nil {
+        if entry.phase == .finished, tomorrowPreview == nil {
             FocusView(entry: entry)
         } else {
             HStack(alignment: .top, spacing: 14) {
@@ -197,10 +193,10 @@ private struct MediumView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     if !rest.isEmpty {
-                        Text("接下来").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        sectionLabel("接下来")
                         ForEach(rest.prefix(3)) { CourseRow(course: $0) }
                     } else if let tomorrowPreview {
-                        Text("明天").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        sectionLabel("明天")
                         CourseRow(course: tomorrowPreview)
                     } else {
                         Text("今天没有更多课程").font(.subheadline).foregroundStyle(.secondary)
@@ -216,53 +212,45 @@ private struct MediumView: View {
 private struct LargeView: View {
     var entry: ScheduleWidgetEntry
 
-    static func dateText(_ date: Date) -> String {
-        let cal = Calendar.current
-        let c = cal.dateComponents([.month, .day], from: date)
-        return "\(c.month ?? 0)月\(c.day ?? 0)日 " + WeekdayName.full((cal.component(.weekday, from: date) + 5) % 7 + 1)
-    }
-
     private var today: [WidgetCourse] { [entry.current].compactMap { $0 } + entry.upcoming }
 
+    private var dateText: String {
+        let cal = Calendar.current
+        let c = cal.dateComponents([.month, .day], from: entry.date)
+        return "\(c.month ?? 0)月\(c.day ?? 0)日 \(weekdayName(entry.date, calendar: cal))"
+    }
+
     var body: some View {
-        if entry.message != nil {
-            MessageView(entry: entry)
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(Self.dateText(entry.date))
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                if today.isEmpty {
-                    Text(entry.hadClassesToday ? "今天的课都上完了" : "今天没有课").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    ForEach(today.prefix(5)) { CourseRow(course: $0, highlighted: $0.id == entry.current?.id) }
-                }
-                if !entry.tomorrow.isEmpty {
-                    Divider()
-                    Text("明天").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(entry.tomorrow.prefix(today.count > 3 ? 2 : 3)) { CourseRow(course: $0) }
-                }
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel(dateText).accessibilityAddTraits(.isHeader)
+            if today.isEmpty {
+                Text(entry.hadClassesToday ? "今天的课都上完了" : "今天没有课").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ForEach(today.prefix(5)) { CourseRow(course: $0, highlighted: $0.id == entry.current?.id) }
             }
+            if !entry.tomorrow.isEmpty {
+                Divider()
+                sectionLabel("明天")
+                ForEach(entry.tomorrow.prefix(today.count > 3 ? 2 : 3)) { CourseRow(course: $0) }
+            }
+            Spacer(minLength: 0)
         }
     }
 }
 
-
 private struct RectangularView: View {
     var entry: ScheduleWidgetEntry
+
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
+            Text(entry.message != nil ? "课表" : entry.headline).font(.caption.weight(.semibold)).widgetAccentable().lineLimit(1)
             if let message = entry.message {
-                Text("课表").font(.caption.weight(.semibold)).widgetAccentable()
                 Text(message).font(.caption).lineLimit(2)
             } else if let course = entry.focus {
-                Text(entry.headline).font(.caption.weight(.semibold)).widgetAccentable().lineLimit(1)
                 Text(course.name).font(.headline).lineLimit(1)
                 Text([dayPrefixed(course, relativeTo: entry.date), course.room].filter { !$0.isEmpty }.joined(separator: " "))
                     .font(.caption).lineLimit(1)
             } else {
-                Text(entry.headline).font(.caption.weight(.semibold)).widgetAccentable()
                 Text("暂无课程").font(.headline)
             }
         }
@@ -272,6 +260,7 @@ private struct RectangularView: View {
 
 private struct InlineView: View {
     var entry: ScheduleWidgetEntry
+
     var body: some View {
         if let course = entry.focus, entry.message == nil {
             Label("\(course.name) \(course.beginTime)", systemImage: entry.symbol)
@@ -281,24 +270,24 @@ private struct InlineView: View {
     }
 }
 
-
 public extension ScheduleWidgetEntry {
     static var sample: ScheduleWidgetEntry {
         let cal = Calendar.current
         let now = Date.now
-        func course(_ name: String, _ room: String, from start: TimeInterval, minutes: Double = 100) -> WidgetCourse {
-            WidgetCourse.make(name: name, room: room, startsAt: now.addingTimeInterval(start), endsAt: now.addingTimeInterval(start + minutes * 60))
+        func course(_ name: String, _ room: String, from start: TimeInterval) -> WidgetCourse {
+            WidgetCourse.make(name: name, room: room, startsAt: now.addingTimeInterval(start), endsAt: now.addingTimeInterval(start + 100 * 60))
         }
         let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))!
-        func tomorrowCourse(_ name: String, _ room: String, hour: Int) -> WidgetCourse {
-            WidgetCourse.make(name: name, room: room, startsAt: cal.date(bySettingHour: hour, minute: 0, second: 0, of: tomorrow)!, endsAt: cal.date(bySettingHour: hour + 1, minute: 40, second: 0, of: tomorrow)!)
-        }
+        let tomorrowCourse = WidgetCourse.make(
+            name: "英语", room: "东1-102",
+            startsAt: cal.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow)!,
+            endsAt: cal.date(bySettingHour: 9, minute: 40, second: 0, of: tomorrow)!
+        )
         return ScheduleWidgetEntry(
             date: now, phase: .inClass,
             current: course("高等数学", "西3-406", from: -25 * 60),
             upcoming: [course("大学物理", "东2-201", from: 3 * 3600), course("计算机网络", "西1-305", from: 5 * 3600)],
-            tomorrow: [tomorrowCourse("英语", "东1-102", hour: 8)],
-            hadClassesToday: true
+            tomorrow: [tomorrowCourse], hadClassesToday: true
         )
     }
 }

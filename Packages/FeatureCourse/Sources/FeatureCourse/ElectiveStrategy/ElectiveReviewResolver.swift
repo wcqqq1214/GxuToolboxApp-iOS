@@ -33,12 +33,13 @@ public enum ElectiveReviewResolver {
             case .success(let found):
                 var c = course
                 let value = found.score ?? 0
+                let passed = value >= 60
                 c.score = value
                 c.credit = found.credit
-                c.status = value >= 60 ? .passed : .failed
-                c.counted = value >= 60
-                c.countedCredits = value >= 60 ? (found.credit ?? 0) : 0
-                c.excludedReason = value >= 60 ? nil : "成绩未达到合格标准，不计学分"
+                c.status = passed ? .passed : .failed
+                c.counted = passed
+                c.countedCredits = passed ? (found.credit ?? 0) : 0
+                c.excludedReason = passed ? nil : "成绩未达到合格标准，不计学分"
                 if c.online == nil { c.online = course.attempts.first { $0.status == .review }?.online }
                 result.courses[index] = c
                 confirmed[course.id] = confirmedNote
@@ -47,9 +48,8 @@ public enum ElectiveReviewResolver {
         }
         guard !resolvedIDs.isEmpty else { return ElectiveReviewResult(progress: result, confirmed: confirmed, unresolved: unresolved) }
 
-        let handled = Set(progress.courses.filter { confirmed[$0.id] != nil }.map(\.courseId))
-        result.issues = progress.issues.filter { !handled.contains($0.courseId) }
-        recompute(&result, original: progress, resolved: handled)
+        result.issues = progress.issues.filter { !resolvedIDs.contains($0.courseId) }
+        recompute(&result, original: progress, resolved: resolvedIDs)
         return ElectiveReviewResult(progress: result, confirmed: confirmed, unresolved: unresolved)
     }
 
@@ -76,33 +76,32 @@ public enum ElectiveReviewResolver {
 
     private static func recompute(_ p: inout ElectiveProgress, original: ElectiveProgress, resolved: Set<String>) {
         let counted = p.courses.filter(\.counted)
-        func credits(_ c: ElectiveProgress.Course) -> Double { c.countedCredits }
-        p.stats.totalCredits = counted.reduce(0) { $0 + credits($1) }
-        p.stats.offlineCredits = counted.filter { $0.online == false }.reduce(0) { $0 + credits($1) }
+        p.stats.totalCredits = counted.reduce(0) { $0 + $1.countedCredits }
+        p.stats.offlineCredits = counted.filter { $0.online == false }.reduce(0) { $0 + $1.countedCredits }
         func moduleStats(_ m: ElectiveProgress.Module) -> ElectiveProgress.ModuleStats {
             let list = counted.filter { $0.modules.contains(m) }
-            return .init(credits: list.reduce(0) { $0 + credits($1) }, courseCount: list.count)
+            return .init(credits: list.reduce(0) { $0 + $1.countedCredits }, courseCount: list.count)
         }
-        p.stats.modules = .init(lead: moduleStats(.lead), entrepreneurship: moduleStats(.entrepreneurship), art: moduleStats(.art),
-                                asean: moduleStats(.asean), ethnic: moduleStats(.ethnic), ocean: moduleStats(.ocean))
+        p.stats.modules = .init(
+            lead: moduleStats(.lead), entrepreneurship: moduleStats(.entrepreneurship), art: moduleStats(.art),
+            asean: moduleStats(.asean), ethnic: moduleStats(.ethnic), ocean: moduleStats(.ocean)
+        )
 
         var allRecomputed = true
         for i in p.requirements.indices {
             let item = p.requirements[i]
-            var actual: Double?
-            if item.key == "totalCredits" { actual = p.stats.totalCredits }
-            else if item.key == "offlineCredits" { actual = p.stats.offlineCredits }
-            else if let module = moduleKeys[item.key] {
-                let s = moduleStats(module)
-                actual = item.unit == .courses ? Double(s.courseCount) : s.credits
+            let actual: Double? = switch item.key {
+            case "totalCredits": p.stats.totalCredits
+            case "offlineCredits": p.stats.offlineCredits
+            default:
+                moduleKeys[item.key].map { module in
+                    let s = moduleStats(module)
+                    return item.unit == .courses ? Double(s.courseCount) : s.credits
+                }
             }
-            if let actual {
-                p.requirements[i].actual = actual
-                p.requirements[i].passed = item.operator == .gte ? actual >= item.required : actual <= item.required
-            } else {
-                allRecomputed = false
-                p.requirements[i].passed = item.operator == .gte ? item.actual >= item.required : item.actual <= item.required
-            }
+            if let actual { p.requirements[i].actual = actual } else { allRecomputed = false }
+            let value = actual ?? item.actual
+            p.requirements[i].passed = item.operator == .gte ? value >= item.required : value <= item.required
         }
         let touched = p.courses.filter { resolved.contains($0.courseId) }
         let newSpecial = touched.contains { c in
@@ -110,9 +109,7 @@ public enum ElectiveReviewResolver {
         }
         let touchesRequired = touched.contains { original.remainingRequired.contains($0.courseName) }
         p.remainingRequired = original.remainingRequired
-        let needsBackend = (!allRecomputed && (newSpecial || touchesRequired))
-        let stillReview = p.courses.contains { $0.status == .review }
-        p.complete = p.issues.isEmpty && !stillReview && !needsBackend
+        p.complete = p.issues.isEmpty && !p.courses.contains { $0.status == .review } && !(!allRecomputed && (newSpecial || touchesRequired))
         p.isQualified = p.complete ? p.requirements.allSatisfy { $0.passed == true } : nil
     }
 }
