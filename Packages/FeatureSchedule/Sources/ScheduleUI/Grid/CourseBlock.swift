@@ -18,8 +18,6 @@ struct CourseBlock: View {
 
     var body: some View {
         let tint = self.tint
-        let fill = tint.fill
-        let text = tint.text
         let rows = self.rows
         VStack(spacing: 2) {
             Text(selected.displayName)
@@ -36,29 +34,29 @@ struct CourseBlock: View {
         .font(.caption2)
         .multilineTextAlignment(.center)
         .minimumScaleFactor(0.85)
-        .foregroundStyle(text)
+        .foregroundStyle(tint.text)
         .padding(.horizontal, 3)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(fill, in: RoundedRectangle(cornerRadius: GxuDesign.Radius.block, style: .continuous))
+        .background(tint.fill, in: RoundedRectangle(cornerRadius: GxuDesign.Radius.block, style: .continuous))
         .overlay(alignment: .topLeading) {
             HStack(spacing: 2) {
-                if selected.isMakeup { scheduleBadge("补", fill: fill, text: text) }
-                if showsRescheduleBadge { scheduleBadge("调", fill: fill, text: text) }
-                if selected.manualAdjustmentID != nil { scheduleBadge("本", fill: fill, text: text) }
+                if selected.isMakeup { scheduleBadge("补", tint: tint) }
+                if showsRescheduleBadge { scheduleBadge("调", tint: tint) }
+                if selected.manualAdjustmentID != nil { scheduleBadge("本", tint: tint) }
             }
             .offset(x: -3, y: -3)
         }
         .overlay(alignment: .bottomTrailing) {
-            if let attendance { AttendanceBadge(status: attendance, textColor: text) }
+            if let attendance { AttendanceBadge(status: attendance, textColor: tint.text) }
         }
         .overlay(alignment: .topTrailing) {
             if group.isConflict {
                 Text("\(group.items.count)")
                     .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(fill)
+                    .foregroundStyle(tint.fill)
                     .frame(minWidth: 16, minHeight: 16)
-                    .background(text, in: Capsule())
+                    .background(tint.text, in: Capsule())
                     .offset(x: 3, y: -3)
             }
         }
@@ -67,13 +65,13 @@ struct CourseBlock: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    private func scheduleBadge(_ title: LocalizedStringKey, fill: Color, text: Color) -> some View {
+    private func scheduleBadge(_ title: LocalizedStringKey, tint: CourseTint) -> some View {
         Text(title)
             .font(.caption2.weight(.bold))
-            .foregroundStyle(fill)
+            .foregroundStyle(tint.fill)
             .fixedSize()
             .frame(minWidth: 14, minHeight: 14)
-            .background(text, in: Circle())
+            .background(tint.text, in: Circle())
     }
 
     var accessibilityText: String {
@@ -85,7 +83,6 @@ struct CourseBlock: View {
         return "\(selected.displayName)\(place)，\(WeekdayName.full(selected.weekday)) 第\(group.begin)到\(group.end)节\(makeup)\(rescheduled)\(attend)\(conflict)"
     }
 }
-
 
 struct AttendanceBadge: View {
     let status: AttendanceStatus

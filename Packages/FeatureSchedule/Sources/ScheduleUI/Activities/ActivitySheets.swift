@@ -2,6 +2,24 @@ import GxuDesign
 import ScheduleKit
 import SwiftUI
 
+struct ScheduleSlotPickers: View {
+    @Binding var weekday: Int
+    @Binding var begin: Int
+    @Binding var end: Int
+
+    var body: some View {
+        Picker("星期", selection: $weekday) {
+            ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
+        }
+        Picker("开始节次", selection: Binding(get: { begin }, set: { begin = $0; end = max(end, $0) })) {
+            ForEach(ClassPeriods.all, id: \.number) { Text("第 \($0.number) 节  \($0.startText)").tag($0.number) }
+        }
+        Picker("结束节次", selection: Binding(get: { max(end, begin) }, set: { end = $0 })) {
+            ForEach(ClassPeriods.all.filter { $0.number >= begin }, id: \.number) { Text("第 \($0.number) 节  \($0.endText)").tag($0.number) }
+        }
+    }
+}
+
 struct ActivityEditorSheet: View {
     @State var activity: CustomActivity
     let isNew: Bool
@@ -45,17 +63,7 @@ struct ActivityEditorSheet: View {
                             .keyboardType(.numbersAndPunctuation)
                             .autocorrectionDisabled()
                     }
-                    Picker("星期", selection: $activity.weekday) {
-                        ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
-                    }
-                    Picker("开始节次", selection: beginBinding) {
-                        ForEach(ClassPeriods.all, id: \.number) { Text("第 \($0.number) 节  \($0.startText)").tag($0.number) }
-                    }
-                    Picker("结束节次", selection: endBinding) {
-                        ForEach(ClassPeriods.all.filter { $0.number >= activity.begin }, id: \.number) {
-                            Text("第 \($0.number) 节  \($0.endText)").tag($0.number)
-                        }
-                    }
+                    ScheduleSlotPickers(weekday: $activity.weekday, begin: $activity.begin, end: $activity.end)
                 } header: {
                     Text("时间")
                 } footer: {
@@ -65,22 +73,17 @@ struct ActivityEditorSheet: View {
                 Section {
                     TextField("地点（选填）", text: $activity.location)
                     TextField("教师（选填）", text: $activity.teacher)
-                    TextField("备注（选填）", text: $activity.note, axis: .vertical)
-                        .lineLimit(1...4)
+                    TextField("备注（选填）", text: $activity.note, axis: .vertical).lineLimit(1...4)
                 }
 
                 Section("颜色") {
                     ColorSwatches(selected: $activity.colorHex, colors: palette.colors)
                 }
 
-                if let message {
-                    Section { Text(message).foregroundStyle(.red) }
-                }
+                if let message { Section { Text(message).foregroundStyle(.red) } }
 
                 if onDelete != nil {
-                    Section {
-                        Button("删除自定义课程", role: .destructive) { confirmDelete = true }
-                    }
+                    Section { Button("删除自定义课程", role: .destructive) { confirmDelete = true } }
                 }
             }
             .navigationTitle(isNew ? "添加自定义课程" : "编辑自定义课程")
@@ -90,10 +93,7 @@ struct ActivityEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("保存", action: submit) }
             }
             .confirmationDialog("删除自定义课程", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    onDelete?()
-                    dismiss()
-                }
+                Button("删除", role: .destructive) { onDelete?(); dismiss() }
             } message: {
                 Text("确定删除“\(activity.name)”及其所有重复安排？")
             }
@@ -109,22 +109,9 @@ struct ActivityEditorSheet: View {
             message = error.localizedDescription
             return
         }
-        if let problem = activity.validationMessage {
-            message = problem
-            return
-        }
+        if let problem = activity.validationMessage { message = problem; return }
         onSave(activity)
         dismiss()
-    }
-
-    private var beginBinding: Binding<Int> {
-        Binding(get: { activity.begin }, set: {
-            activity.begin = $0
-            activity.end = max(activity.end, $0)
-        })
-    }
-    private var endBinding: Binding<Int> {
-        Binding(get: { max(activity.end, activity.begin) }, set: { activity.end = $0 })
     }
 }
 
@@ -135,10 +122,9 @@ private struct ColorSwatches: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 38), spacing: GxuDesign.Spacing.m)], spacing: GxuDesign.Spacing.m) {
             ForEach(colors, id: \.self) { hex in
-                let tint = CourseTint(hex: hex)
                 Button { selected = hex } label: {
                     Circle()
-                        .fill(tint.marker)
+                        .fill(CourseTint(hex: hex).marker)
                         .frame(width: 34, height: 34)
                         .overlay {
                             if selected == hex {
@@ -178,8 +164,7 @@ struct ActivityListSheet: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(activity.name).foregroundStyle(Color.primary)
                                         Text("\(activity.weekText) · \(WeekdayName.full(activity.weekday)) 第\(activity.begin)-\(activity.end)节")
-                                            .font(.footnote)
-                                            .foregroundStyle(Color.secondary)
+                                            .font(.footnote).foregroundStyle(Color.secondary)
                                         let extra = [activity.location, activity.teacher, activity.note].filter { !$0.isEmpty }.joined(separator: " · ")
                                         if !extra.isEmpty { Text(extra).font(.footnote).foregroundStyle(Color.secondary).lineLimit(1) }
                                     }

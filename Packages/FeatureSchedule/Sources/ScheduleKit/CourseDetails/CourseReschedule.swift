@@ -33,26 +33,12 @@ package struct CourseReschedule: Decodable, Sendable {
             }
         }
 
+        private static let replacements: [Character: Character] = [
+            "，": ",", "、": ",", "－": "-", "–": "-", "至": "-", "（": "(", "）": ")",
+        ]
+
         private static func normalize(_ text: String) -> String {
-            var out = ""
-            out.reserveCapacity(text.count)
-            for ch in text {
-                switch ch {
-                case "，", "、":
-                    out.append(",")
-                case "－", "–", "至":
-                    out.append("-")
-                case "（":
-                    out.append("(")
-                case "）":
-                    out.append(")")
-                case "第", "周", "节":
-                    continue
-                default:
-                    out.append(ch)
-                }
-            }
-            return out
+            String(text.compactMap { "第周节".contains($0) ? nil : (replacements[$0] ?? $0) })
         }
     }
 

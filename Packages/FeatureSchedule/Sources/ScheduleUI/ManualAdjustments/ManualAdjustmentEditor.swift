@@ -1,7 +1,18 @@
+import Foundation
 import GxuDesign
 import GxuFoundation
 import ScheduleKit
 import SwiftUI
+
+struct ManualAdjustmentRequest: Identifiable {
+    let id = UUID()
+    let studentId: String
+    let sessionID: UUID
+    let term: AcademicTerm
+    let source: CourseOccurrence
+    let related: [CourseOccurrence]
+    let existing: ManualCourseAdjustment?
+}
 
 struct ManualAdjustmentEditor: View {
     enum Scope: String, CaseIterable { case once = "仅本次", weeks = "指定周次" }
@@ -22,9 +33,11 @@ struct ManualAdjustmentEditor: View {
     @State private var confirmRestore = false
     @Environment(\.dismiss) private var dismiss
 
-    init(request: ManualAdjustmentRequest, weekCount: Int,
-         onSave: @escaping ([ManualCourseAdjustment]) async throws -> Void,
-         onRestore: @escaping () async throws -> Void) {
+    init(
+        request: ManualAdjustmentRequest, weekCount: Int,
+        onSave: @escaping ([ManualCourseAdjustment]) async throws -> Void,
+        onRestore: @escaping () async throws -> Void
+    ) {
         self.request = request
         self.weekCount = weekCount
         self.onSave = onSave
@@ -67,24 +80,14 @@ struct ManualAdjustmentEditor: View {
                             ForEach(1...weekCount, id: \.self) { Text("第 \($0) 周").tag($0) }
                         }
                     }
-                    Picker("星期", selection: $weekday) {
-                        ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
-                    }
-                    Picker("开始节次", selection: $begin) {
-                        ForEach(ClassPeriods.all, id: \.number) { Text("第 \($0.number) 节 \($0.startText)").tag($0.number) }
-                    }
-                    Picker("结束节次", selection: $end) {
-                        ForEach(ClassPeriods.all.filter { $0.number >= begin }, id: \.number) { Text("第 \($0.number) 节 \($0.endText)").tag($0.number) }
-                    }
+                    ScheduleSlotPickers(weekday: $weekday, begin: $begin, end: $end)
                     TextField("地点（选填）", text: $location, axis: .vertical)
                         .accessibilityLabel("地点（选填）")
                         .accessibilityIdentifier("manual-adjustment-location")
                 }
                 if let message { Section { Text(message).foregroundStyle(.red) } }
                 if request.existing != nil {
-                    Section {
-                        Button("恢复本次原安排", role: .destructive) { confirmRestore = true }
-                    }
+                    Section { Button("恢复本次原安排", role: .destructive) { confirmRestore = true } }
                 }
             }
             .disabled(isSaving)
@@ -98,9 +101,8 @@ struct ManualAdjustmentEditor: View {
                     }.disabled(isSaving)
                 }
             }
-            .onChange(of: begin) { _, value in end = max(end, value) }
             .confirmationDialog("恢复本次原安排？", isPresented: $confirmRestore, titleVisibility: .visible) {
-                Button("恢复原安排", role: .destructive) { Task { await restore() } }
+                Button("恢复原安排", role: .destructive) { Task { await runAction(onRestore) } }
             } message: {
                 Text("只删除本次课的本地调整，其他课次保持不变。")
             }
@@ -109,10 +111,7 @@ struct ManualAdjustmentEditor: View {
     }
 
     private func save() async {
-        message = nil
-        isSaving = true
-        defer { isSaving = false }
-        do {
+        await runAction {
             let sources: [CourseOccurrence]
             if scope == .once {
                 sources = [request.source]
@@ -123,21 +122,24 @@ struct ManualAdjustmentEditor: View {
                 guard sources.count == weeks.count else { throw GxuError.invalidData("所选周次包含同周补课，请分别调整每次课") }
             }
             let changes = sources.map {
-                ManualCourseAdjustment(sourceID: $0.id, week: scope == .once ? week : $0.week,
-                                       weekday: weekday, begin: begin, end: end, location: location)
+                ManualCourseAdjustment(
+                    sourceID: $0.id, week: scope == .once ? week : $0.week,
+                    weekday: weekday, begin: begin, end: end, location: location
+                )
             }
             try await onSave(changes)
-            dismiss()
-        } catch { message = (error as? GxuError)?.userMessage ?? error.localizedDescription }
+        }
     }
 
-    private func restore() async {
+    private func runAction(_ work: () async throws -> Void) async {
         message = nil
         isSaving = true
         defer { isSaving = false }
         do {
-            try await onRestore()
+            try await work()
             dismiss()
-        } catch { message = (error as? GxuError)?.userMessage ?? error.localizedDescription }
+        } catch {
+            message = error.gxuUserMessage
+        }
     }
 }

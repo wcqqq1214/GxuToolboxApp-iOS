@@ -49,19 +49,14 @@ struct ShareScheduleContent: View {
             rendered = nil
             await Task.yield()
             guard !Task.isCancelled else { return }
-            render()
+            let content = ShareableWeek(week: week, model: model)
+                .environment(preferences)
+                .environment(\.colorScheme, colorScheme)
+                .frame(width: ShareableWeek.width)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 3
+            if let image = renderer.uiImage { rendered = Image(uiImage: image) }
         }
-    }
-
-    @MainActor
-    private func render() {
-        let content = ShareableWeek(week: week, model: model)
-            .environment(preferences)
-            .environment(\.colorScheme, colorScheme)
-            .frame(width: ShareableWeek.width)
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = 3
-        if let image = renderer.uiImage { rendered = Image(uiImage: image) }
     }
 }
 
@@ -70,12 +65,6 @@ struct ShareScheduleSheet: View {
     @State var week: Int
     let preferences: SchedulePreferencesStore
     @Environment(\.dismiss) private var dismiss
-
-    init(model: ScheduleViewModel, week: Int, preferences: SchedulePreferencesStore) {
-        self.model = model
-        self._week = State(initialValue: week)
-        self.preferences = preferences
-    }
 
     var body: some View {
         NavigationStack {

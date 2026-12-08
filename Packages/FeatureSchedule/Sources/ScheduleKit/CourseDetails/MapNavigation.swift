@@ -1,4 +1,30 @@
 import Foundation
+import GxuFoundation
+
+public enum CourseNavigation {
+    public struct Target: Sendable, Hashable {
+        public var text: String
+        public var mapKeyword: String?
+
+        public init(text: String, mapKeyword: String?) {
+            self.text = text
+            self.mapKeyword = mapKeyword
+        }
+    }
+
+    public static func target(building: String, venue: String) -> Target? {
+        guard !(building + venue).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let text = building.contains("体育学院") ? venue : "\(building) | \(venue)"
+        return Target(text: text, mapKeyword: (building + venue).contains("体育学院") ? sportsKeyword(text) : nil)
+    }
+
+    static func sportsKeyword(_ location: String) -> String? {
+        if location.contains("北") { return "广西大学行健图书馆行健馆" }
+        if location.contains("西") { return "广西大学西校园综合体育馆" }
+        if location.contains("东") { return "广西大学东校园体育场" }
+        return nil
+    }
+}
 
 public enum MapApp: String, Sendable, Hashable, CaseIterable {
     case apple, amap, baidu
@@ -12,26 +38,17 @@ public enum MapApp: String, Sendable, Hashable, CaseIterable {
     }
 
     static let sourceApplication = "gxujwt"
+    public static let probeKeyword = "广西大学"
 
     public func url(keyword: String) -> URL? {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch self {
-        case .apple:
-            return Self.build("https://maps.apple.com/", [("q", trimmed)])
-        case .amap:
-            return Self.build("iosamap://poi", [("sourceApplication", Self.sourceApplication), ("name", trimmed), ("dev", "0")])
-        case .baidu:
-            return Self.build("baidumap://map/place/search", [("query", trimmed), ("src", Self.sourceApplication)])
+        let (base, items): (String, [(String, String)]) = switch self {
+        case .apple: ("https://maps.apple.com/", [("q", trimmed)])
+        case .amap: ("iosamap://poi", [("sourceApplication", Self.sourceApplication), ("name", trimmed), ("dev", "0")])
+        case .baidu: ("baidumap://map/place/search", [("query", trimmed), ("src", Self.sourceApplication)])
         }
+        return URL(string: "\(base)?\(QueryString.encode(items))")
     }
-
-    private static func build(_ base: String, _ items: [(String, String)]) -> URL? {
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
-        let query = items.map { key, value in "\(key)=\(value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }.joined(separator: "&")
-        return URL(string: "\(base)?\(query)")
-    }
-
-    public static let probeKeyword = "广西大学"
 }
 
 public enum MapOpenPlan: Equatable, Sendable {

@@ -1,3 +1,5 @@
+import EventKit
+import EventKitUI
 import GxuDesign
 import ScheduleKit
 import SwiftUI
@@ -38,7 +40,6 @@ struct ExamBlockView: View {
 public struct ExamDetailSheet: View {
     let exam: GridExam
     @Environment(\.dismiss) private var dismiss
-
     @State private var copied = false
     @State private var calendarEvent: ExamCalendarEvent?
     @State private var savedToCalendar = false
@@ -46,6 +47,7 @@ public struct ExamDetailSheet: View {
     public init(exam: GridExam) { self.exam = exam }
 
     public var body: some View {
+        let calendarDraft = ExamCalendarEvent(exam: exam)
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let status = exam.status(now: context.date)
             NavigationStack {
@@ -55,7 +57,7 @@ public struct ExamDetailSheet: View {
                             Text(exam.title).font(.headline).foregroundStyle(status == .ended ? Color.secondary : Color.primary)
                             Text(status.text(start: exam.start))
                                 .font(.subheadline.weight(.medium))
-                                .foregroundStyle(statusColor(status))
+                                .foregroundStyle(status == .ended ? Color.secondary : (status.isUrgent ? Color.red : Color.accentColor))
                         }
                         .accessibilityElement(children: .combine)
                         LabeledContent("时间") { Text(timeText).multilineTextAlignment(.trailing) }
@@ -65,9 +67,9 @@ public struct ExamDetailSheet: View {
                     }
                     Section {
                         Button(savedToCalendar ? "已添加到日历" : "添加到日历", systemImage: savedToCalendar ? "checkmark" : "calendar.badge.plus") {
-                            calendarEvent = ExamCalendarEvent(exam: exam)
+                            calendarEvent = calendarDraft
                         }
-                        .disabled(savedToCalendar || ExamCalendarEvent(exam: exam) == nil)
+                        .disabled(savedToCalendar || calendarDraft == nil)
                     } footer: {
                         Text("默认提前 30 分钟提醒，可在系统编辑页调整。考试安排变化后，请手动更新日历。")
                     }
@@ -107,14 +109,66 @@ public struct ExamDetailSheet: View {
         ].compactMap { $0 }.joined(separator: "\n")
     }
 
-    private func statusColor(_ status: GridExamStatus) -> Color {
-        if status == .ended { return .secondary }
-        return status.isUrgent ? .red : .accentColor
-    }
-
     private var timeText: String {
         let day = exam.start.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN")))
         let clock = Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB"))
         return "\(day)\n\(exam.start.formatted(clock))–\(exam.end.formatted(clock))"
+    }
+}
+
+struct ExamCalendarEvent: Identifiable {
+    let exam: GridExam
+    var id: String { exam.id }
+
+    init?(exam: GridExam) {
+        guard exam.end > exam.start else { return nil }
+        self.exam = exam
+    }
+
+    @MainActor
+    func makeEvent(in store: EKEventStore) -> EKEvent {
+        let event = EKEvent(eventStore: store)
+        let title = exam.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        event.title = title.isEmpty ? "考试" : "\(title) · 考试"
+        event.startDate = exam.start
+        event.endDate = exam.end
+        event.isAllDay = false
+        let location = exam.location.trimmingCharacters(in: .whitespacesAndNewlines)
+        event.location = location.isEmpty ? nil : location
+        event.notes = [
+            exam.kind.isEmpty ? nil : "类别：\(exam.kind)",
+            exam.seat.isEmpty ? nil : "座位：\(exam.seat)",
+            "来自西大工具箱。考试安排变化后，请手动更新日历。",
+        ].compactMap { $0 }.joined(separator: "\n")
+        event.addAlarm(EKAlarm(relativeOffset: -30 * 60))
+        return event
+    }
+}
+
+private struct ExamCalendarEditor: UIViewControllerRepresentable {
+    let event: ExamCalendarEvent
+    let onFinish: @MainActor @Sendable (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> EKEventEditViewController {
+        let store = EKEventStore()
+        let controller = EKEventEditViewController()
+        controller.eventStore = store
+        controller.event = event.makeEvent(in: store)
+        controller.editViewDelegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: EKEventEditViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    final class Coordinator: NSObject, EKEventEditViewDelegate {
+        let onFinish: @MainActor @Sendable (Bool) -> Void
+        init(onFinish: @escaping @MainActor @Sendable (Bool) -> Void) { self.onFinish = onFinish }
+
+        func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) {
+            let saved = action == .saved
+            let completion = onFinish
+            Task { @MainActor in completion(saved) }
+        }
     }
 }

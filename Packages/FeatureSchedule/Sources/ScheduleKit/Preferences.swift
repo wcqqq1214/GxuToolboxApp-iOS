@@ -32,6 +32,8 @@ public struct SchedulePreferences: Codable, Sendable, Equatable {
         .init(id: "type", label: "类型"), .init(id: "countdown", label: "倒计时"),
     ]
 
+    public static let key = SharedKey<SchedulePreferences>("schedule.preferences")
+
     public init(
         palette: CoursePalette = .macaron, showVenueInBlock: Bool = true, showTeacherInBlock: Bool = true,
         courseDetail: [DetailFieldSetting] = SchedulePreferences.courseFieldDefaults,
@@ -48,22 +50,19 @@ public struct SchedulePreferences: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        palette = (try? c.decodeIfPresent(CoursePalette.self, forKey: .palette)) ?? .macaron
-        showVenueInBlock = (try? c.decodeIfPresent(Bool.self, forKey: .showVenueInBlock)) ?? true
-        showTeacherInBlock = (try? c.decodeIfPresent(Bool.self, forKey: .showTeacherInBlock)) ?? true
-        courseDetail = Self.merged((try? c.decodeIfPresent([DetailFieldSetting].self, forKey: .courseDetail)) ?? nil, defaults: Self.courseFieldDefaults)
-        examDetail = Self.merged((try? c.decodeIfPresent([DetailFieldSetting].self, forKey: .examDetail)) ?? nil, defaults: Self.examFieldDefaults)
+        palette = (try? c.decode(CoursePalette.self, forKey: .palette)) ?? .macaron
+        showVenueInBlock = (try? c.decode(Bool.self, forKey: .showVenueInBlock)) ?? true
+        showTeacherInBlock = (try? c.decode(Bool.self, forKey: .showTeacherInBlock)) ?? true
+        courseDetail = Self.merged(try? c.decode([DetailFieldSetting].self, forKey: .courseDetail), defaults: Self.courseFieldDefaults)
+        examDetail = Self.merged(try? c.decode([DetailFieldSetting].self, forKey: .examDetail), defaults: Self.examFieldDefaults)
     }
 
     static func merged(_ saved: [DetailFieldSetting]?, defaults: [DetailFieldSetting]) -> [DetailFieldSetting] {
         guard let saved else { return defaults }
         let known = Set(defaults.map(\.id))
         var seen = Set<String>()
-        let kept = saved.filter { known.contains($0.id) && seen.insert($0.id).inserted }
-        return kept + defaults.filter { !seen.contains($0.id) }
+        return saved.filter { known.contains($0.id) && seen.insert($0.id).inserted } + defaults.filter { !seen.contains($0.id) }
     }
-
-    public static let key = SharedKey<SchedulePreferences>("schedule.preferences")
 }
 
 @MainActor @Observable

@@ -8,6 +8,13 @@ public struct CachedSchedule: Sendable, Equatable {
     public var updatedAt: Date
 }
 
+public struct CurrentTermInfo: Sendable, Equatable {
+    public var term: AcademicTerm
+    public var isStarted: Bool
+    public var isEnded: Bool
+    public var calendar: TermCalendar
+}
+
 public struct ScheduleRepository: Sendable {
     private let backend: any BackendAPI
     let database: AppDatabase
@@ -21,21 +28,16 @@ public struct ScheduleRepository: Sendable {
         try await backend.getData("/jw/schedule/personal/reschedules", query: ["classId": classId], auth: .jw, as: [CourseReschedule].self)
     }
 
-
     public func cachedSchedule(studentId: String, term: AcademicTerm) async throws -> CachedSchedule? {
-        try await database.writer.read { db in
-            try Self.cachedSchedule(in: db, studentId: studentId, term: term)
-        }
+        try await database.writer.read { try Self.cachedSchedule(in: $0, studentId: studentId, term: term) }
     }
 
     static func cachedSchedule(in db: Database, studentId: String, term: AcademicTerm, decoder: JSONDecoder = JSONDecoder()) throws -> CachedSchedule? {
         guard let row = try Row.fetchOne(
-            db,
-            sql: "SELECT json, updatedAt FROM schedule_snapshot WHERE studentId = ? AND year = ? AND term = ?",
+            db, sql: "SELECT json, updatedAt FROM schedule_snapshot WHERE studentId = ? AND year = ? AND term = ?",
             arguments: [studentId, term.year, term.term]
         ) else { return nil }
-        let data: Data = row["json"]
-        guard let schedule = ErrorLog.shared.attempt("cache", "解码课表缓存失败", { try decoder.decode(Schedule.self, from: data) })
+        guard let schedule = ErrorLog.shared.attempt("cache", "解码课表缓存失败", { try decoder.decode(Schedule.self, from: row["json"] as Data) })
         else { return nil }
         return CachedSchedule(schedule: schedule, updatedAt: Date(timeIntervalSince1970: row["updatedAt"]))
     }
@@ -47,14 +49,11 @@ public struct ScheduleRepository: Sendable {
 
     func refreshSchedule(studentId: String, term: AcademicTerm, now: Date = .now, validate: @MainActor @Sendable () throws -> Void) async throws -> CachedSchedule {
         let remote = try await backend.getData(
-            "/jw/schedule/personal",
-            query: ["year": String(term.year), "term": String(term.term)],
-            auth: .jw,
-            as: Schedule?.self
+            "/jw/schedule/personal", query: ["year": String(term.year), "term": String(term.term)], auth: .jw, as: Schedule?.self
         )
         try await validate()
         guard let schedule = remote else { throw GxuError.invalidData("课表数据暂时无法解析，请稍后重试") }
-        let data = try JSONEncoder().encode(schedule)
+        let data = try GxuJSON.encode(schedule)
         try await database.writer.write { db in
             try db.execute(
                 sql: """
@@ -67,11 +66,8 @@ public struct ScheduleRepository: Sendable {
         return CachedSchedule(schedule: schedule, updatedAt: now)
     }
 
-
     public func cachedStartDays() async throws -> [TermStartDay] {
-        try await database.writer.read { db in
-            try Self.cachedStartDays(in: db)
-        }
+        try await database.writer.read { try Self.cachedStartDays(in: $0) }
     }
 
     static func cachedStartDays(in db: Database) throws -> [TermStartDay] {
@@ -104,28 +100,51 @@ public struct ScheduleRepository: Sendable {
         return terms
     }
 
-
     public func currentTermInfo(now: Date = .now, calendar: Calendar = .current) async -> CurrentTermInfo? {
         var terms = (try? await cachedStartDays()) ?? []
         let cachedCurrent = TermResolver.current(in: terms, now: now, calendar: calendar)
         let needsRefresh = cachedCurrent.flatMap { TermCalendar($0, calendar: calendar) }.map { $0.isEnded(at: now) } ?? true
         if needsRefresh, let refreshed = try? await refreshStartDays() { terms = refreshed }
-        guard
-            let current = TermResolver.current(in: terms, now: now, calendar: calendar),
-            let termCalendar = TermCalendar(current, calendar: calendar)
-        else { return nil }
+        guard let current = TermResolver.current(in: terms, now: now, calendar: calendar),
+              let termCalendar = TermCalendar(current, calendar: calendar) else { return nil }
         return CurrentTermInfo(
-            term: current.academicTerm,
-            isStarted: termCalendar.isStarted(at: now),
-            isEnded: termCalendar.isEnded(at: now),
-            calendar: termCalendar
+            term: current.academicTerm, isStarted: termCalendar.isStarted(at: now),
+            isEnded: termCalendar.isEnded(at: now), calendar: termCalendar
         )
     }
-}
 
-public struct CurrentTermInfo: Sendable, Equatable {
-    public var term: AcademicTerm
-    public var isStarted: Bool
-    public var isEnded: Bool
-    public var calendar: TermCalendar
+    static func decodeTermJSON<T: Decodable>(
+        _ type: T.Type, in db: Database, table: String, orderBy: String = "",
+        studentId: String, term: AcademicTerm, decodeContext: String, decoder: JSONDecoder = JSONDecoder()
+    ) throws -> [T] {
+        let sql = "SELECT json FROM \(table) WHERE studentId = ? AND year = ? AND term = ?\(orderBy.isEmpty ? "" : " ORDER BY \(orderBy)")"
+        return try Data.fetchAll(db, sql: sql, arguments: [studentId, term.year, term.term]).compactMap { blob in
+            ErrorLog.shared.attempt("cache", decodeContext) { try decoder.decode(type, from: blob) }
+        }
+    }
+
+    func upsertTermJSON<T: Encodable>(table: String, studentId: String, term: AcademicTerm, items: [(String, T)]) async throws {
+        let encoder = JSONEncoder()
+        let rows = try items.map { ($0.0, try encoder.encode($0.1)) }
+        try await database.writer.write { db in
+            for (id, data) in rows {
+                try db.execute(
+                    sql: """
+                    INSERT INTO \(table) (studentId, year, term, id, json) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(studentId, year, term, id) DO UPDATE SET json = excluded.json
+                    """,
+                    arguments: [studentId, term.year, term.term, id, data]
+                )
+            }
+        }
+    }
+
+    func deleteTermRow(table: String, studentId: String, term: AcademicTerm, id: String) async throws {
+        try await database.writer.write { db in
+            try db.execute(
+                sql: "DELETE FROM \(table) WHERE studentId = ? AND year = ? AND term = ? AND id = ?",
+                arguments: [studentId, term.year, term.term, id]
+            )
+        }
+    }
 }

@@ -1,23 +1,23 @@
 import GxuAuth
-import GxuFoundation
 import GxuDesign
+import GxuFoundation
 import ScheduleKit
 import SwiftUI
 
 public struct ScheduleRootView: View {
     @Environment(\.services) private var services
+    @Environment(SchedulePreferencesStore.self) private var preferences
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model: ScheduleViewModel
     @State private var detail: ConflictGroup?
     @State private var editor: ActivityEditorRequest?
     @State private var manualEditor: ManualAdjustmentRequest?
+    @State private var examDetail: GridExam?
     @State private var showActivityList = false
     @State private var showShare = false
-    @Environment(SchedulePreferencesStore.self) private var preferences
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var examDetail: GridExam?
+
     private let onRequestLogin: @MainActor () -> Void
     private let layers: ScheduleExtraLayersProvider?
-
     private let exportDestination: (@MainActor () -> AnyView)?
     private let onCustomActivitiesChanged: (@MainActor (AppServices) async -> Void)?
     private let refreshAttendance: (@MainActor (String, AcademicTerm) async -> Void)?
@@ -35,25 +35,15 @@ public struct ScheduleRootView: View {
         self.refreshAttendance = refreshAttendance
     }
 
-    private struct AccountKey: Hashable {
-        var studentId: String?
-        var sessionID: UUID
-        var state: AuthState?
-        var unifiedUsername: String?
-    }
-
-    private struct AttendanceKey: Hashable {
-        var studentId: String?
-        var term: AcademicTerm?
-        var userId: Int?
-        var state: AuthState?
-        var isActive: Bool
-    }
+    private struct AccountKey: Hashable { var studentId: String?; var sessionID: UUID; var state: AuthState?; var unifiedUsername: String? }
+    private struct AttendanceKey: Hashable { var studentId: String?; var term: AcademicTerm?; var userId: Int?; var state: AuthState?; var isActive: Bool }
 
     private var attendanceKey: AttendanceKey {
-        AttendanceKey(studentId: services.accounts.studentId, term: model.term,
-                      userId: services.accounts.attendance?.loginInfo?.userId,
-                      state: services.accounts.states[.attendance], isActive: scenePhase == .active)
+        AttendanceKey(
+            studentId: services.accounts.studentId, term: model.term,
+            userId: services.accounts.attendance?.loginInfo?.userId,
+            state: services.accounts.states[.attendance], isActive: scenePhase == .active
+        )
     }
 
     public var body: some View {
@@ -65,8 +55,8 @@ public struct ScheduleRootView: View {
                 .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
                 .toolbar { toolbar }
         }
-        .task(id: AccountKey(studentId: services.accounts.studentId, sessionID: services.accounts.jwSessionID, state: services.accounts.states[.jw],
-                             unifiedUsername: services.accounts.unifiedUsername)) {
+        .task(id: AccountKey(studentId: services.accounts.studentId, sessionID: services.accounts.jwSessionID,
+                             state: services.accounts.states[.jw], unifiedUsername: services.accounts.unifiedUsername)) {
             model.layersProvider = layers
             model.onCustomActivitiesChanged = onCustomActivitiesChanged
             await model.load(services: services)
@@ -102,30 +92,28 @@ public struct ScheduleRootView: View {
             model.recolor()
         }
         .onChange(of: services.accounts.studentId) { detail = nil; manualEditor = nil }
-        .onChange(of: model.term) { previous, _ in
-            if previous != nil { detail = nil; manualEditor = nil }
-        }
+        .onChange(of: model.term) { previous, _ in if previous != nil { detail = nil; manualEditor = nil } }
         .sheet(item: $detail) { group in
             CourseDetailSheet(
-                group: group, colors: model.colors, selected: group.selected(choices: model.choices), exams: model.exams, term: model.term, attendance: model.attendance,
+                group: group, colors: model.colors, selected: group.selected(choices: model.choices),
+                exams: model.exams, term: model.term, attendance: model.attendance,
                 onChoose: { item in Task { await model.choose(item, in: group) } },
                 onEditActivity: { id in
                     detail = nil
                     if let activity = model.activity(id: id) { editor = ActivityEditorRequest(activity: activity, isNew: false) }
                 },
                 onEditCourse: { occurrence in
-                    if let request = model.manualAdjustmentRequest(for: occurrence) {
-                        detail = nil
-                        manualEditor = request
-                    }
+                    if let request = model.manualAdjustmentRequest(for: occurrence) { detail = nil; manualEditor = request }
                 },
                 reschedules: model.reschedules(for:)
             )
         }
         .sheet(item: $manualEditor) { request in
-            ManualAdjustmentEditor(request: request, weekCount: model.weekCount,
-                                   onSave: { try await model.saveManualAdjustments($0, request: request) },
-                                   onRestore: { try await model.restoreManualAdjustment(request) })
+            ManualAdjustmentEditor(
+                request: request, weekCount: model.weekCount,
+                onSave: { try await model.saveManualAdjustments($0, request: request) },
+                onRestore: { try await model.restoreManualAdjustment(request) }
+            )
         }
         .sheet(item: $editor) { request in
             ActivityEditorSheet(
@@ -135,15 +123,13 @@ public struct ScheduleRootView: View {
                 onDelete: request.isNew ? nil : { Task { await model.delete(request.activity) } }
             )
         }
-        .sheet(item: $examDetail) { exam in ExamDetailSheet(exam: exam) }
-        .sheet(isPresented: $showShare) {
-            ShareScheduleSheet(model: model, week: model.selectedWeek, preferences: preferences)
-        }
+        .sheet(item: $examDetail) { ExamDetailSheet(exam: $0) }
+        .sheet(isPresented: $showShare) { ShareScheduleSheet(model: model, week: model.selectedWeek, preferences: preferences) }
         .sheet(isPresented: $showActivityList) {
             ActivityListSheet(
                 activities: model.activities,
                 onAdd: { showActivityList = false; addActivity() },
-                onEdit: { activity in showActivityList = false; editor = ActivityEditorRequest(activity: activity, isNew: false) },
+                onEdit: { showActivityList = false; editor = ActivityEditorRequest(activity: $0, isNew: false) },
                 onDelete: { activity in Task { await model.delete(activity) } }
             )
         }
@@ -153,10 +139,8 @@ public struct ScheduleRootView: View {
     private var content: some View {
         switch model.phase {
         case .needsLogin:
-            GxuEmptyView(
-                "还没有登录教务系统", systemImage: "person.crop.circle.badge.questionmark",
-                message: "登录后即可查看你的课表", actionTitle: "去登录", action: onRequestLogin
-            )
+            GxuEmptyView("还没有登录教务系统", systemImage: "person.crop.circle.badge.questionmark",
+                         message: "登录后即可查看你的课表", actionTitle: "去登录", action: onRequestLogin)
         case .loading:
             GxuLoadingView("正在加载课表…")
         case .failed(let message):
@@ -171,7 +155,6 @@ public struct ScheduleRootView: View {
         }
     }
 
-
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
@@ -185,9 +168,7 @@ public struct ScheduleRootView: View {
                     Divider()
                     Button("分享本周课表", systemImage: "square.and.arrow.up") { showShare = true }
                     if let exportDestination {
-                        NavigationLink { exportDestination() } label: {
-                            Label("导出课表", systemImage: "doc")
-                        }
+                        NavigationLink { exportDestination() } label: { Label("导出课表", systemImage: "doc") }
                     }
                 } label: {
                     Image(systemName: "plus.circle")
@@ -201,10 +182,7 @@ public struct ScheduleRootView: View {
     }
 
     private var termBinding: Binding<AcademicTerm> {
-        Binding(
-            get: { model.term ?? model.availableTerms[0] },
-            set: { term in Task { await model.select(term: term) } }
-        )
+        Binding(get: { model.term ?? model.availableTerms[0] }, set: { term in Task { await model.select(term: term) } })
     }
 
     #if DEBUG
@@ -226,8 +204,7 @@ public struct ScheduleRootView: View {
             let start = Date.now.addingTimeInterval(2 * 24 * 60 * 60)
             examDetail = GridExam(id: "demo-exam", title: "高等数学（演示）", location: "第一教学楼 101", seat: "18", kind: "期末考试", start: start, end: start.addingTimeInterval(2 * 60 * 60))
         case "detail":
-            let week = model.selectedWeek
-            if let group = ScheduleExpander.conflictGroups(model.index.items(inWeek: week, weekday: 1)).first { detail = group }
+            if let group = ScheduleExpander.conflictGroups(model.index.items(inWeek: model.selectedWeek, weekday: 1)).first { detail = group }
         default: break
         }
     }
@@ -236,13 +213,16 @@ public struct ScheduleRootView: View {
     private func addActivity() {
         let week = model.selectedWeek
         editor = ActivityEditorRequest(
-            activity: CustomActivity(name: "", weekday: min(max(model.termCalendar?.weekday(of: .now) ?? 1, 1), 7), weekFrom: week, weekTo: week, colorHex: preferences.value.palette.colors.randomElement() ?? 0xB5EAD7),
+            activity: CustomActivity(
+                name: "", weekday: min(max(model.termCalendar?.weekday(of: .now) ?? 1, 1), 7),
+                weekFrom: week, weekTo: week, colorHex: preferences.value.palette.colors.randomElement() ?? 0xB5EAD7
+            ),
             isNew: true
         )
     }
 }
 
-struct ActivityEditorRequest: Identifiable {
+private struct ActivityEditorRequest: Identifiable {
     let activity: CustomActivity
     let isNew: Bool
     var id: String { activity.id }

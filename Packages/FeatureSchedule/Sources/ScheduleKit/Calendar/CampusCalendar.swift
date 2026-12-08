@@ -1,5 +1,6 @@
 import Foundation
 import GxuFoundation
+import GxuNetworking
 import GxuStorage
 
 public struct ShiftRule: Codable, Sendable, Hashable {
@@ -68,29 +69,15 @@ struct CampusCalendarFile: Codable, Sendable, Equatable {
     var timeShift: [ShiftRule]?
     var holidays: [HolidayRange]?
 
-    private enum CodingKeys: String, CodingKey { case timeShift, holidays }
-
-    init(timeShift: [ShiftRule]? = nil, holidays: [HolidayRange]? = nil) {
-        self.timeShift = timeShift
-        self.holidays = holidays
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        timeShift = try c.decodeIfPresent([Lossy<ShiftRule>].self, forKey: .timeShift)?.compactMap(\.value)
-        holidays = try c.decodeIfPresent([Lossy<HolidayRange>].self, forKey: .holidays)?.compactMap(\.value)
-    }
-
     private struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
     static let fallback: CampusCalendarFile = {
-        guard
-            let url = Bundle.module.url(forResource: "campus-calendar-fallback", withExtension: "json"),
-            let data = try? Data(contentsOf: url),
-            let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data)
+        guard let url = Bundle.module.url(forResource: "campus-calendar-fallback", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data)
         else { return CampusCalendarFile(timeShift: [], holidays: []) }
         return file
     }()
@@ -104,9 +91,18 @@ struct CampusCalendarFile: Codable, Sendable, Equatable {
     }
 }
 
+extension CampusCalendarFile {
+    private enum CodingKeys: String, CodingKey { case timeShift, holidays }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        timeShift = try c.decodeIfPresent([Lossy<ShiftRule>].self, forKey: .timeShift)?.compactMap(\.value)
+        holidays = try c.decodeIfPresent([Lossy<HolidayRange>].self, forKey: .holidays)?.compactMap(\.value)
+    }
+}
+
 public struct CampusCalendarRepository: Sendable {
     public typealias Fetch = @Sendable (URL) async throws -> Data
-
     public static let defaultURL = URL(string: "https://file.unde.site/GxuToolApp/data.json")!
 
     private let database: AppDatabase
@@ -124,26 +120,18 @@ public struct CampusCalendarRepository: Sendable {
     }
 
     static func current(in db: Database) -> CampusCalendar {
-        guard let row = try? Row.fetchOne(db, sql: "SELECT json, updatedAt FROM campus_calendar WHERE id = 1") else {
-            return CampusCalendarFile.fallback.resolved(updatedAt: nil)
-        }
-        let data: Data = row["json"]
-        guard let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data) else {
-            return CampusCalendarFile.fallback.resolved(updatedAt: nil)
-        }
+        guard let row = try? Row.fetchOne(db, sql: "SELECT json, updatedAt FROM campus_calendar WHERE id = 1"),
+              let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: row["json"] as Data)
+        else { return CampusCalendarFile.fallback.resolved(updatedAt: nil) }
         return file.resolved(updatedAt: Date(timeIntervalSince1970: row["updatedAt"]))
     }
 
     @discardableResult
     public func refresh(now: Date = .now) async throws -> CampusCalendar {
         let data = try await fetch(url)
-        guard let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data) else {
-            throw GxuError.decoding("节假日数据格式不正确")
-        }
-        guard file.timeShift != nil || file.holidays != nil else {
-            throw GxuError.invalidData("节假日数据为空")
-        }
-        let json = try JSONEncoder().encode(file)
+        let file = try GxuJSON.decode(CampusCalendarFile.self, from: data)
+        guard file.timeShift != nil || file.holidays != nil else { throw GxuError.invalidData("节假日数据为空") }
+        let json = try GxuJSON.encode(file)
         try await database.writer.write { db in
             try db.execute(
                 sql: """
@@ -156,30 +144,12 @@ public struct CampusCalendarRepository: Sendable {
         return file.resolved(updatedAt: now)
     }
 
-    private func readCache() async throws -> (file: CampusCalendarFile, updatedAt: Date)? {
-        try await database.writer.read { db in
-            guard let row = try Row.fetchOne(db, sql: "SELECT json, updatedAt FROM campus_calendar WHERE id = 1") else { return nil }
-            let data: Data = row["json"]
-            guard let file = try? JSONDecoder().decode(CampusCalendarFile.self, from: data) else { return nil }
-            return (file, Date(timeIntervalSince1970: row["updatedAt"]))
-        }
-    }
-
     @Sendable public static func urlSessionFetch(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw GxuError.network("节假日数据获取失败")
-            }
-            return data
-        } catch let error as GxuError {
-            throw error
-        } catch {
-            if error.isCancellation { throw CancellationError() }
-            throw GxuError.network("网络连接失败，请检查网络后重试")
-        }
+        let (data, http) = try await URLSession.shared.performRequest(request)
+        guard (200..<300).contains(http.statusCode) else { throw GxuError.network("节假日数据获取失败") }
+        return data
     }
 }
 
@@ -212,26 +182,17 @@ public enum CalendarOverlay {
         let restDates = Set(rules.map(\.rest))
         let holidays = holidayDays(campus.holidays, calendar: cal).filter { !workDates.contains($0.key) }
 
-        var result = occurrences.filter { item in
-            !restDates.contains(item.date) && !(item.course.isCustom && workDates.contains(item.date))
-        }
+        var result = occurrences.filter { !restDates.contains($0.date) && !($0.course.isCustom && workDates.contains($0.date)) }
         let byDate = Dictionary(grouping: occurrences, by: \.date)
         for rule in rules {
-            for source in byDate[rule.rest] ?? [] {
-                guard let moved = makeup(source, to: rule.work, term: term) else { continue }
-                result.append(moved)
-            }
+            result += (byDate[rule.rest] ?? []).compactMap { makeup($0, to: rule.work, term: term) }
         }
         result.sort { ($0.startsAt, $0.id) < ($1.startsAt, $1.id) }
 
-        var blocks: [DayBlock] = []
-        for (date, info) in holidays {
-            if let block = dayBlock(on: date, title: info.title, kind: .holiday(info.kind), isFirst: info.isFirst, term: term) { blocks.append(block) }
-        }
-        for rest in restDates where holidays[rest] == nil {
-            if let block = dayBlock(on: rest, title: "调休", kind: .rest, isFirst: true, term: term) { blocks.append(block) }
-        }
-        blocks.sort { ($0.date, $0.title) < ($1.date, $1.title) }
+        let blocks = (
+            holidays.compactMap { dayBlock(on: $0.key, title: $0.value.title, kind: .holiday($0.value.kind), isFirst: $0.value.isFirst, term: term) }
+            + restDates.filter { holidays[$0] == nil }.compactMap { dayBlock(on: $0, title: "调休", kind: .rest, isFirst: true, term: term) }
+        ).sorted { ($0.date, $0.title) < ($1.date, $1.title) }
         return (result, blocks)
     }
 
@@ -261,13 +222,44 @@ public enum CalendarOverlay {
     private static func makeup(_ source: CourseOccurrence, to workDate: Date, term: TermCalendar) -> CourseOccurrence? {
         let week = term.week(containing: workDate)
         guard (1...term.weekCount).contains(week),
-              let first = ClassPeriods.period(source.begin), let last = ClassPeriods.period(source.end),
-              let start = term.calendar.date(bySettingHour: first.start.hour, minute: first.start.minute, second: 0, of: workDate),
-              let end = term.calendar.date(bySettingHour: last.end.hour, minute: last.end.minute, second: 0, of: workDate)
+              let range = ClassPeriods.timeRange(begin: source.begin, end: source.end, on: workDate, calendar: term.calendar)
         else { return nil }
         return CourseOccurrence(
-            course: source.course, week: week, date: workDate, startsAt: start, endsAt: end,
+            course: source.course, week: week, date: workDate, startsAt: range.start, endsAt: range.end,
             weekday: term.weekday(of: workDate), shiftedFrom: source.date, displayNameOverride: source.displayNameOverride
         )
+    }
+}
+
+public struct NextHoliday: Sendable, Equatable {
+    public enum Status: Sendable, Equatable { case upcoming, ongoing }
+
+    public let title: String
+    public let date: Date
+    public let startsAt: Date
+    public let status: Status
+
+    public var isOngoing: Bool { status == .ongoing }
+    public var displayTitle: String { isOngoing && (title == "寒假" || title == "暑假") ? "\(title)中" : title }
+
+    public static func next(holidays: [HolidayRange], calendar: Calendar, now: Date) -> NextHoliday? {
+        let calendar = calendar.gregorianEquivalent
+        let today = calendar.startOfDay(for: now)
+        return holidays.compactMap { holiday -> NextHoliday? in
+            guard let start = TermCalendar.parseDay(holiday.from, calendar: calendar),
+                  let end = TermCalendar.parseDay(holiday.to, calendar: calendar),
+                  start <= end, today <= end else { return nil }
+            return NextHoliday(title: holiday.title, date: start, startsAt: start, status: start <= today ? .ongoing : .upcoming)
+        }.min {
+            if $0.isOngoing != $1.isOngoing { return $0.isOngoing }
+            return ($0.date, $0.title) < ($1.date, $1.title)
+        }
+    }
+
+    public func dayText(now: Date, calendar: Calendar) -> String {
+        if isOngoing { return "放假中" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days <= 0 { return "今天" }
+        return days == 1 ? "明天" : "\(days) 天后"
     }
 }

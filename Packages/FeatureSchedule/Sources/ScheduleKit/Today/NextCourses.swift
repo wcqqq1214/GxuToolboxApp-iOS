@@ -1,5 +1,5 @@
-import GxuFoundation
 import Foundation
+import GxuFoundation
 
 public enum ScheduleDataState: String, Codable, Sendable {
     case ready, missingSchedule, missingStartDay, error
@@ -88,14 +88,8 @@ public enum NextCourseCalculator {
         let tomorrow = sorted.filter { $0.date == tomorrowStart }
         let next = sorted.first { $0.startsAt > now }
 
-        var earliest: Date?
-        for item in sorted {
-            if item.startsAt > now, earliest == nil || item.startsAt < earliest! { earliest = item.startsAt }
-            if item.endsAt > now, earliest == nil || item.endsAt < earliest! { earliest = item.endsAt }
-        }
-        let nextBoundary = earliest?.addingTimeInterval(1)
-        let midnight = tomorrowStart.addingTimeInterval(1)
-        let refresh = min(nextBoundary ?? .distantFuture, midnight)
+        let earliest = sorted.lazy.flatMap { [$0.startsAt, $0.endsAt] }.filter { $0 > now }.min()
+        let refresh = min(earliest?.addingTimeInterval(1) ?? .distantFuture, tomorrowStart.addingTimeInterval(1))
 
         return NextCourses(
             state: .ready,

@@ -1,5 +1,6 @@
 import Foundation
 import GxuFoundation
+import GxuStorage
 
 public struct ScheduleSnapshot: Sendable {
     public var term: AcademicTerm
@@ -28,51 +29,38 @@ public struct CachedTermDetails: Sendable {
 
 extension ScheduleRepository {
     public func cachedTermDetails(studentId: String, term: AcademicTerm) async -> CachedTermDetails {
-        do {
-            return try await database.writer.read { db in
-                let decoder = JSONDecoder()
-                let schedule = try Self.cachedSchedule(in: db, studentId: studentId, term: term, decoder: decoder)
-                let choices = (try? Self.conflictChoices(in: db, studentId: studentId, term: term)) ?? [:]
-                let activities = (try? Self.customActivities(in: db, studentId: studentId, term: term, decoder: decoder)) ?? []
-                let adjustments = (try? Self.manualCourseAdjustments(in: db, studentId: studentId, term: term, decoder: decoder)) ?? []
-                return CachedTermDetails(schedule: schedule, choices: choices, activities: activities, adjustments: adjustments)
-            }
-        } catch {
-            return CachedTermDetails(schedule: nil, choices: [:], activities: [], adjustments: [])
-        }
+        (try? await database.writer.read { try Self.termDetails(in: $0, studentId: studentId, term: term, decoder: JSONDecoder()) })
+            ?? CachedTermDetails(schedule: nil, choices: [:], activities: [], adjustments: [])
+    }
+
+    private static func termDetails(in db: Database, studentId: String, term: AcademicTerm, decoder: JSONDecoder) throws -> CachedTermDetails {
+        CachedTermDetails(
+            schedule: try cachedSchedule(in: db, studentId: studentId, term: term, decoder: decoder),
+            choices: (try? conflictChoices(in: db, studentId: studentId, term: term)) ?? [:],
+            activities: (try? customActivities(in: db, studentId: studentId, term: term, decoder: decoder)) ?? [],
+            adjustments: (try? manualCourseAdjustments(in: db, studentId: studentId, term: term, decoder: decoder)) ?? []
+        )
     }
 
     public func cachedSnapshot(studentId: String, now: Date = .now, calendar: Calendar = .current, overrides: [OccurrenceOverride] = []) async -> ScheduleSnapshot? {
-        let loaded: (current: TermStartDay, termCalendar: TermCalendar, cached: CachedSchedule, campus: CampusCalendar, choices: [String: String], activities: [CustomActivity], adjustments: [ManualCourseAdjustment])?
-        do {
-            loaded = try await database.writer.read { db in
-                let decoder = JSONDecoder()
-                let startDays = try Self.cachedStartDays(in: db)
-                guard
-                    let current = TermResolver.current(in: startDays, now: now, calendar: calendar),
-                    let termCalendar = TermCalendar(current, calendar: calendar),
-                    let cached = try Self.cachedSchedule(in: db, studentId: studentId, term: current.academicTerm, decoder: decoder)
-                else { return nil }
-                let term = current.academicTerm
-                let campus = CampusCalendarRepository.current(in: db)
-                let choices = (try? Self.conflictChoices(in: db, studentId: studentId, term: term)) ?? [:]
-                let activities = (try? Self.customActivities(in: db, studentId: studentId, term: term, decoder: decoder)) ?? []
-                let adjustments = (try? Self.manualCourseAdjustments(in: db, studentId: studentId, term: term, decoder: decoder)) ?? []
-                return (current, termCalendar, cached, campus, choices, activities, adjustments)
-            }
-        } catch {
-            return nil
-        }
-        guard let loaded else { return nil }
-        var schedule = loaded.cached.schedule
-        schedule.theoryList += loaded.activities.filter(\.isValid).map(\.course)
-        let base = OccurrenceOverrides.apply(overrides, to: ScheduleExpander.occurrences(of: schedule, in: loaded.termCalendar))
-        let overlaid = CalendarOverlay.apply(to: base, calendar: loaded.campus, term: loaded.termCalendar)
+        guard let loaded = try? await database.writer.read({ db -> (TermStartDay, TermCalendar, CachedTermDetails, CampusCalendar)? in
+            let startDays = try Self.cachedStartDays(in: db)
+            guard let current = TermResolver.current(in: startDays, now: now, calendar: calendar),
+                  let termCalendar = TermCalendar(current, calendar: calendar) else { return nil }
+            let details = try Self.termDetails(in: db, studentId: studentId, term: current.academicTerm, decoder: JSONDecoder())
+            guard details.schedule != nil else { return nil }
+            return (current, termCalendar, details, CampusCalendarRepository.current(in: db))
+        }), let cached = loaded.2.schedule else { return nil }
+        let (current, termCalendar, details, campus) = loaded
+        var schedule = cached.schedule
+        schedule.theoryList += details.activities.filter(\.isValid).map(\.course)
+        let base = OccurrenceOverrides.apply(overrides, to: ScheduleExpander.occurrences(of: schedule, in: termCalendar))
+        let overlaid = CalendarOverlay.apply(to: base, calendar: campus, term: termCalendar)
         return ScheduleSnapshot(
-            term: loaded.current.academicTerm, termCalendar: loaded.termCalendar, schedule: schedule, campus: loaded.campus,
-            choices: loaded.choices, activities: loaded.activities,
-            occurrences: ManualCourseAdjustment.apply(loaded.adjustments, to: overlaid.occurrences, term: loaded.termCalendar),
-            dayBlocks: overlaid.dayBlocks, updatedAt: loaded.cached.updatedAt
+            term: current.academicTerm, termCalendar: termCalendar, schedule: schedule, campus: campus,
+            choices: details.choices, activities: details.activities,
+            occurrences: ManualCourseAdjustment.apply(details.adjustments, to: overlaid.occurrences, term: termCalendar),
+            dayBlocks: overlaid.dayBlocks, updatedAt: cached.updatedAt
         )
     }
 }

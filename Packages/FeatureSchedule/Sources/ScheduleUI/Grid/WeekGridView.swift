@@ -30,9 +30,7 @@ struct WeekGridView: View {
         .refreshable { await model.refresh() }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
-}
 
-extension WeekGridView {
     private func scrollToNow() {
         #if DEBUG
         if CommandLine.arguments.contains("-GxuScheduleScrollEnd") {
@@ -43,8 +41,7 @@ extension WeekGridView {
         #endif
         guard let termCalendar = model.termCalendar, termCalendar.week(containing: .now) == week else { return }
         let rows = PeriodRows.position(at: .now, calendar: termCalendar.calendar)
-        guard rows > 3 else { return }
-        position.scrollTo(y: (rows - 3) * Self.rowHeight)
+        if rows > 3 { position.scrollTo(y: (rows - 3) * Self.rowHeight) }
     }
 }
 
@@ -135,59 +132,56 @@ struct WeekBody: View {
             ZStack(alignment: .topLeading) {
                 TimeColumn(rowHeight: rowHeight)
                 TodayColumn(
-                    week: week, termCalendar: model.termCalendar, columnWidth: columnWidth, height: rowHeight * CGFloat(PeriodRows.count),
-                    coveredWeekdays: layout.coveredWeekdays
+                    week: week, termCalendar: model.termCalendar, columnWidth: columnWidth,
+                    height: rowHeight * CGFloat(PeriodRows.count), coveredWeekdays: layout.coveredWeekdays
                 )
-
                 ForEach(layout.dayRuns) { run in
                     DayBlockView(run: run)
                         .frame(width: columnWidth * CGFloat(run.days) - 3, height: rowHeight * CGFloat(PeriodRows.count) - 3)
                         .offset(x: WeekGridView.timeColumnWidth + CGFloat(run.firstWeekday - 1) * columnWidth + 1.5, y: 1.5)
                 }
-
                 ForEach(1...7, id: \.self) { weekday in
                     let dayLayout = layout.days[weekday - 1]
-                    let groups = dayLayout.groups
-                    let exams = dayLayout.exams
-                    let lanes = dayLayout.lanes
-                    ForEach(groups) { group in
+                    ForEach(dayLayout.groups) { group in
                         let rows = PeriodRows.rows(begin: group.begin, end: group.end)
-                        let placed = lanes[group.id] ?? (lane: 0, count: 1)
-                        let laneWidth = columnWidth / CGFloat(placed.count)
                         let selected = group.selected(choices: model.choices)
-                        CourseBlock(
-                            group: group, selected: selected, colors: model.colors, rowHeight: rowHeight,
-                            showsRescheduleBadge: model.showsRescheduleBadge(for: selected),
-                            showVenue: showVenue, showTeacher: showTeacher,
-                            attendance: model.attendance?.status(for: selected)
+                        place(
+                            CourseBlock(
+                                group: group, selected: selected, colors: model.colors, rowHeight: rowHeight,
+                                showsRescheduleBadge: model.showsRescheduleBadge(for: selected),
+                                showVenue: showVenue, showTeacher: showTeacher, attendance: model.attendance?.status(for: selected)
+                            ),
+                            weekday: weekday, rows: rows, placed: dayLayout.lanes[group.id] ?? (0, 1), columnWidth: columnWidth
                         )
-                            .frame(width: laneWidth - 3, height: CGFloat(rows.count) * rowHeight - 3)
-                            .offset(
-                                x: WeekGridView.timeColumnWidth + CGFloat(weekday - 1) * columnWidth + CGFloat(placed.lane) * laneWidth + 1.5,
-                                y: CGFloat(rows.lowerBound - 1) * rowHeight + 1.5
-                            )
-                            .onTapGesture { onSelect(group) }
+                        .onTapGesture { onSelect(group) }
                     }
-                    ForEach(exams) { block in
+                    ForEach(dayLayout.exams) { block in
                         let rows = PeriodRows.rows(begin: block.begin, end: block.end)
-                        let placed = lanes["exam-\(block.id)"] ?? (lane: 0, count: 1)
-                        let laneWidth = columnWidth / CGFloat(placed.count)
-                        ExamBlockView(block: block, rows: rows.count)
-                            .frame(width: laneWidth - 3, height: CGFloat(rows.count) * rowHeight - 3)
-                            .offset(
-                                x: WeekGridView.timeColumnWidth + CGFloat(weekday - 1) * columnWidth + CGFloat(placed.lane) * laneWidth + 1.5,
-                                y: CGFloat(rows.lowerBound - 1) * rowHeight + 1.5
-                            )
-                            .onTapGesture { onSelectExam(block.exam) }
+                        place(
+                            ExamBlockView(block: block, rows: rows.count),
+                            weekday: weekday, rows: rows, placed: dayLayout.lanes["exam-\(block.id)"] ?? (0, 1), columnWidth: columnWidth
+                        )
+                        .onTapGesture { onSelectExam(block.exam) }
                     }
                 }
-
                 if showsNowLine, let termCalendar = model.termCalendar, termCalendar.week(containing: .now) == week {
                     NowLine(rowHeight: rowHeight, calendar: termCalendar.calendar)
                 }
             }
         }
         .frame(height: rowHeight * CGFloat(PeriodRows.count))
+    }
+
+    private func place<Content: View>(
+        _ view: Content, weekday: Int, rows: ClosedRange<Int>, placed: (lane: Int, count: Int), columnWidth: CGFloat
+    ) -> some View {
+        let laneWidth = columnWidth / CGFloat(placed.count)
+        return view
+            .frame(width: laneWidth - 3, height: CGFloat(rows.count) * rowHeight - 3)
+            .offset(
+                x: WeekGridView.timeColumnWidth + CGFloat(weekday - 1) * columnWidth + CGFloat(placed.lane) * laneWidth + 1.5,
+                y: CGFloat(rows.lowerBound - 1) * rowHeight + 1.5
+            )
     }
 }
 
@@ -200,10 +194,7 @@ private struct TimeColumn: View {
                 ZStack(alignment: .top) {
                     Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5)
                     VStack(spacing: 0) {
-                        Text(period.label)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                        Text(period.label).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                         Text(period.startText)
                         Text(period.endText)
                     }
@@ -217,9 +208,7 @@ private struct TimeColumn: View {
                 }
                 .frame(height: rowHeight)
                 .overlay(alignment: .top) {
-                    if period.first == 5 || period.first == 9 {
-                        Rectangle().fill(Color(.separator)).frame(height: 1)
-                    }
+                    if period.first == 5 || period.first == 9 { Rectangle().fill(Color(.separator)).frame(height: 1) }
                 }
             }
         }
@@ -236,11 +225,10 @@ private struct TodayColumn: View {
 
     var body: some View {
         if let termCalendar, termCalendar.week(containing: .now) == week, !coveredWeekdays.contains(termCalendar.weekday(of: .now)) {
-            let weekday = termCalendar.weekday(of: .now)
             Rectangle()
                 .fill(Color.accentColor.opacity(0.07))
                 .frame(width: columnWidth, height: height)
-                .offset(x: WeekGridView.timeColumnWidth + CGFloat(weekday - 1) * columnWidth)
+                .offset(x: WeekGridView.timeColumnWidth + CGFloat(termCalendar.weekday(of: .now) - 1) * columnWidth)
                 .accessibilityHidden(true)
         }
     }
@@ -252,13 +240,12 @@ private struct NowLine: View {
 
     var body: some View {
         TimelineView(.everyMinute) { context in
-            let y = PeriodRows.position(at: context.date, calendar: calendar) * rowHeight
             HStack(spacing: 0) {
                 Circle().fill(.red).frame(width: 7, height: 7)
                 Rectangle().fill(.red).frame(height: 1)
             }
             .padding(.leading, WeekGridView.timeColumnWidth - 3.5)
-            .offset(y: y - 3.5)
+            .offset(y: PeriodRows.position(at: context.date, calendar: calendar) * rowHeight - 3.5)
             .accessibilityHidden(true)
         }
         .allowsHitTesting(false)

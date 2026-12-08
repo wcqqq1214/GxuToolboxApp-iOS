@@ -1,4 +1,6 @@
 import Foundation
+import GxuFoundation
+import GxuStorage
 
 public struct ManualCourseAdjustment: Codable, Sendable, Hashable, Identifiable {
     public let id: String
@@ -33,11 +35,11 @@ public struct ManualCourseAdjustment: Codable, Sendable, Hashable, Identifiable 
         let byID = Dictionary(adjustments.filter { $0.validationMessage == nil }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         guard !byID.isEmpty else { return occurrences }
         return occurrences.map { original in
-            guard !original.course.isCustom, let adjustment = byID[original.id],
-                  let first = ClassPeriods.period(adjustment.begin), let last = ClassPeriods.period(adjustment.end) else { return original }
+            guard !original.course.isCustom, let adjustment = byID[original.id] else { return original }
             let date = term.date(week: adjustment.week, weekday: adjustment.weekday)
-            guard let start = term.calendar.date(bySettingHour: first.start.hour, minute: first.start.minute, second: 0, of: date),
-                  let end = term.calendar.date(bySettingHour: last.end.hour, minute: last.end.minute, second: 0, of: date) else { return original }
+            guard let range = ClassPeriods.timeRange(begin: adjustment.begin, end: adjustment.end, on: date, calendar: term.calendar) else {
+                return original
+            }
             var course = original.course
             course.begin = adjustment.begin
             course.end = adjustment.end
@@ -46,8 +48,37 @@ public struct ManualCourseAdjustment: Codable, Sendable, Hashable, Identifiable 
             course.weeks = [adjustment.week]
             course.building = ""
             course.venueName = adjustment.location
-            return CourseOccurrence(course: course, week: adjustment.week, date: date, startsAt: start, endsAt: end,
-                                    weekday: adjustment.weekday, manualAdjustmentID: original.id, displayNameOverride: original.displayNameOverride)
+            return CourseOccurrence(
+                course: course, week: adjustment.week, date: date, startsAt: range.start, endsAt: range.end,
+                weekday: adjustment.weekday, manualAdjustmentID: original.id, displayNameOverride: original.displayNameOverride
+            )
         }.sorted { ($0.startsAt, $0.id) < ($1.startsAt, $1.id) }
+    }
+}
+
+extension ScheduleRepository {
+    public func manualCourseAdjustments(studentId: String, term: AcademicTerm) async -> [ManualCourseAdjustment] {
+        await database.readJSON(
+            ManualCourseAdjustment.self,
+            sql: "SELECT json FROM schedule_manual_adjustment WHERE studentId = ? AND year = ? AND term = ? ORDER BY id",
+            arguments: [studentId, term.year, term.term],
+            readContext: "读取本地调课失败", decodeContext: "解码本地调课失败"
+        )
+    }
+
+    static func manualCourseAdjustments(in db: Database, studentId: String, term: AcademicTerm, decoder: JSONDecoder = JSONDecoder()) throws -> [ManualCourseAdjustment] {
+        try decodeTermJSON(
+            ManualCourseAdjustment.self, in: db, table: "schedule_manual_adjustment", orderBy: "id",
+            studentId: studentId, term: term, decodeContext: "解码本地调课失败", decoder: decoder
+        )
+    }
+
+    public func saveManualCourseAdjustments(_ adjustments: [ManualCourseAdjustment], studentId: String, term: AcademicTerm) async throws {
+        if let message = adjustments.compactMap(\.validationMessage).first { throw GxuError.invalidData(message) }
+        try await upsertTermJSON(table: "schedule_manual_adjustment", studentId: studentId, term: term, items: adjustments.map { ($0.id, $0) })
+    }
+
+    public func deleteManualCourseAdjustment(id: String, studentId: String, term: AcademicTerm) async throws {
+        try await deleteTermRow(table: "schedule_manual_adjustment", studentId: studentId, term: term, id: id)
     }
 }

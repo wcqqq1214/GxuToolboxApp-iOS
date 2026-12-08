@@ -86,7 +86,6 @@ public struct CustomActivity: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var weekText: String { "第 \(TeachingWeeks.format(weeks)) 周" }
-
     public var weeksInputText: String { TeachingWeeks.format(weeks) }
 
     public var course: TheoryCourse {
@@ -125,58 +124,32 @@ public enum TeachingWeeks {
     }
 
     public static func format(_ weeks: [Int]) -> String {
-        let sorted = Array(Set(weeks)).sorted()
-        var parts: [String] = []
-        var index = 0
-        while index < sorted.count {
-            var last = index
-            while last + 1 < sorted.count, sorted[last + 1] == sorted[last] + 1 { last += 1 }
-            parts.append(last == index ? "\(sorted[index])" : "\(sorted[index])-\(sorted[last])")
-            index = last + 1
-        }
-        return parts.joined(separator: ",")
+        WeekFormatter.ranges(Array(Set(weeks)).sorted()).joined(separator: ",")
     }
 }
 
 extension ScheduleRepository {
     public func customActivities(studentId: String, term: AcademicTerm) async -> [CustomActivity] {
-        await ErrorLog.shared.attempt("cache", "读取自定义课程失败") {
-            try await database.writer.read { db in
-                try Self.customActivities(in: db, studentId: studentId, term: term)
-            }
-        } ?? []
+        await database.readJSON(
+            CustomActivity.self,
+            sql: "SELECT json FROM schedule_custom_activity WHERE studentId = ? AND year = ? AND term = ?",
+            arguments: [studentId, term.year, term.term],
+            readContext: "读取自定义课程失败", decodeContext: "解码自定义课程失败"
+        ).sorted { ($0.weekFrom, $0.weekday, $0.begin, $0.id) < ($1.weekFrom, $1.weekday, $1.begin, $1.id) }
     }
 
     static func customActivities(in db: Database, studentId: String, term: AcademicTerm, decoder: JSONDecoder = JSONDecoder()) throws -> [CustomActivity] {
-        let blobs = try Row.fetchAll(
-            db, sql: "SELECT json FROM schedule_custom_activity WHERE studentId = ? AND year = ? AND term = ?",
-            arguments: [studentId, term.year, term.term]
-        ).map { $0["json"] as Data }
-        return blobs.compactMap { blob in
-            ErrorLog.shared.attempt("cache", "解码自定义课程失败") { try decoder.decode(CustomActivity.self, from: blob) }
-        }
-            .sorted { ($0.weekFrom, $0.weekday, $0.begin, $0.id) < ($1.weekFrom, $1.weekday, $1.begin, $1.id) }
+        try decodeTermJSON(
+            CustomActivity.self, in: db, table: "schedule_custom_activity",
+            studentId: studentId, term: term, decodeContext: "解码自定义课程失败", decoder: decoder
+        ).sorted { ($0.weekFrom, $0.weekday, $0.begin, $0.id) < ($1.weekFrom, $1.weekday, $1.begin, $1.id) }
     }
 
     public func saveCustomActivity(_ activity: CustomActivity, studentId: String, term: AcademicTerm) async throws {
-        let json = try JSONEncoder().encode(activity)
-        try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO schedule_custom_activity (studentId, year, term, id, json) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(studentId, year, term, id) DO UPDATE SET json = excluded.json
-                """,
-                arguments: [studentId, term.year, term.term, activity.id, json]
-            )
-        }
+        try await upsertTermJSON(table: "schedule_custom_activity", studentId: studentId, term: term, items: [(activity.id, activity)])
     }
 
     public func deleteCustomActivity(id: String, studentId: String, term: AcademicTerm) async throws {
-        try await database.writer.write { db in
-            try db.execute(
-                sql: "DELETE FROM schedule_custom_activity WHERE studentId = ? AND year = ? AND term = ? AND id = ?",
-                arguments: [studentId, term.year, term.term, id]
-            )
-        }
+        try await deleteTermRow(table: "schedule_custom_activity", studentId: studentId, term: term, id: id)
     }
 }

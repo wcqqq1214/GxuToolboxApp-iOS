@@ -3,6 +3,20 @@ import GxuAuth
 import GxuFoundation
 import GxuStorage
 
+public struct RefreshThrottle: Sendable {
+    private var lastRefreshStartByStudent: [String: Date] = [:]
+
+    public init() {}
+
+    public mutating func recordRefreshStartIfDue(for studentId: String, now: Date = .now, minimumInterval: TimeInterval) -> Bool {
+        if let previous = lastRefreshStartByStudent[studentId], now.timeIntervalSince(previous) < minimumInterval { return false }
+        lastRefreshStartByStudent[studentId] = now
+        return true
+    }
+
+    public mutating func forget(_ studentId: String) { lastRefreshStartByStudent[studentId] = nil }
+}
+
 @MainActor
 public final class ScheduleRefreshCoordinator {
     private struct Session: Hashable {
@@ -25,15 +39,8 @@ public final class ScheduleRefreshCoordinator {
         }
     }
 
-    private struct TermKey: Hashable {
-        let session: Session
-        let term: AcademicTerm
-    }
-
-    private struct PhysicsKey: Hashable {
-        let term: TermKey
-        let username: String
-    }
+    private struct TermKey: Hashable { let session: Session; let term: AcademicTerm }
+    private struct PhysicsKey: Hashable { let term: TermKey; let username: String }
 
     private let startDays = SharedRefresh<Session, [TermStartDay]>()
     private let schedules = SharedRefresh<TermKey, CachedSchedule>()
@@ -87,9 +94,7 @@ public final class ScheduleRefreshCoordinator {
                 try await refreshPhysicsExperiments(services, username)
             }
         } catch {
-            if !error.isCancellation {
-                ErrorLog.shared.record("schedule", "课表刷新时获取物理实验安排失败")
-            }
+            if !error.isCancellation { ErrorLog.shared.record("schedule", "课表刷新时获取物理实验安排失败") }
         }
     }
 

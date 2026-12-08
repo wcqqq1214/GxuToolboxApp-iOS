@@ -17,9 +17,9 @@ struct CourseDetailSheet: View {
     var reschedules: (CourseOccurrence) -> [CourseReschedule] = { _ in [] }
     @Environment(SchedulePreferencesStore.self) private var preferences
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: CourseOccurrence?
     @Environment(\.scheduleMapPlan) private var mapPlan
     @Environment(\.openURL) private var openURL
+    @State private var chosen: CourseOccurrence?
     @State private var pendingMap: PendingMap?
     @State private var toast: String?
 
@@ -45,10 +45,7 @@ struct CourseDetailSheet: View {
                 ForEach(group.items) { item in
                     CourseSection(
                         item: item, tint: CourseTint(hex: colors[item.course.courseName] ?? 0xC7CEEA),
-                        choice: group.isConflict ? (isSelected: item.id == current.id, choose: {
-                            chosen = item
-                            onChoose(item)
-                        }) : nil,
+                        choice: group.isConflict ? (isSelected: item.id == current.id, choose: { chosen = item; onChoose(item) }) : nil,
                         fields: preferences.value.courseDetail.filter(\.isShown),
                         exams: item.course.isCustom ? [] : RelatedExams.matching(courseName: item.course.courseName, in: exams, term: term),
                         attendance: attendance?.status(for: item),
@@ -63,19 +60,27 @@ struct CourseDetailSheet: View {
             }
             .navigationTitle(group.isConflict ? "冲突课程" : group.items[0].displayName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .gxuToast($toast)
             #if DEBUG
             .task { debugMapAction() }
             #endif
             .confirmationDialog("请选择打开方式", isPresented: mapDialogShown, titleVisibility: .visible, presenting: pendingMap) { pending in
-                mapChoices(pending)
+                ForEach(pending.apps, id: \.self) { app in
+                    Button(app.label) { open(app, keyword: pending.keyword) }
+                }
             }
         }
         .presentationDetents(Self.detents)
         .presentationDragIndicator(.visible)
+    }
+
+    private var navigateAction: ((CourseNavigation.Target) -> Void)? {
+        mapPlan == nil ? nil : { navigate($0) }
+    }
+
+    private var mapDialogShown: Binding<Bool> {
+        Binding(get: { pendingMap != nil }, set: { if !$0 { pendingMap = nil } })
     }
 
     #if DEBUG
@@ -89,21 +94,6 @@ struct CourseDetailSheet: View {
         }
     }
     #endif
-
-    private var navigateAction: ((CourseNavigation.Target) -> Void)? {
-        mapPlan == nil ? nil : { target in navigate(target) }
-    }
-
-    private var mapDialogShown: Binding<Bool> {
-        Binding(get: { pendingMap != nil }, set: { if !$0 { pendingMap = nil } })
-    }
-
-    @ViewBuilder
-    private func mapChoices(_ pending: PendingMap) -> some View {
-        ForEach(pending.apps, id: \.self) { app in
-            Button(app.label) { open(app, keyword: pending.keyword) }
-        }
-    }
 
     private func navigate(_ target: CourseNavigation.Target) {
         guard let mapPlan else { return }
@@ -131,32 +121,33 @@ struct CourseDetailSheet: View {
 private struct CourseSection: View {
     let item: CourseOccurrence
     let tint: CourseTint
-    var choice: (isSelected: Bool, choose: () -> Void)?
+    let choice: (isSelected: Bool, choose: () -> Void)?
     let fields: [DetailFieldSetting]
-    var exams: [GridExam] = []
-    var attendance: AttendanceStatus?
+    let exams: [GridExam]
+    let attendance: AttendanceStatus?
     let onEditActivity: (String?) -> Void
-    var onEditCourse: ((CourseOccurrence) -> Void)?
-    var onNavigate: ((CourseNavigation.Target) -> Void)?
+    let onEditCourse: ((CourseOccurrence) -> Void)?
+    let onNavigate: ((CourseNavigation.Target) -> Void)?
     @Environment(\.scheduleTeacherSupport) private var teacherSupport
     @Environment(\.openURL) private var openURL
     @State private var copiedGroup = false
+
     private var course: TheoryCourse { item.course }
     private var qqGroup: String { course.qqGroup.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var scheduleTimeText: String { "\(WeekdayName.full(item.weekday)) 第\(course.begin)-\(course.end)节  \(item.timeRangeText)" }
 
     var body: some View {
         Section {
-            if sectionHasHeader { header }
+            header
             if let from = item.shiftedFrom {
                 Label("补班：按 \(from.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN")))) 的课表上课", systemImage: "arrow.triangle.swap")
                     .foregroundStyle(.orange)
             }
             if item.manualAdjustmentID != nil {
-                Label("本地调整，未同步教务系统", systemImage: "pencil.circle.fill")
-                    .foregroundStyle(.tint)
+                Label("本地调整，未同步教务系统", systemImage: "pencil.circle.fill").foregroundStyle(.tint)
             }
             if course.isCustom {
-                row("时间", "\(WeekdayName.full(item.weekday)) 第\(course.begin)-\(course.end)节  \(timeText)")
+                row("时间", scheduleTimeText)
                 row("周次", WeekFormatter.describe(course.weeks))
                 row("地点", course.locationText)
                 row("教师", course.teacher)
@@ -177,7 +168,7 @@ private struct CourseSection: View {
                     if field.id == "qqGroup", !qqGroup.isEmpty {
                         Button("加群", systemImage: "person.badge.plus", action: joinQQGroup)
                     }
-                    if field.id == "venue", let onNavigate, let target = navigationTarget {
+                    if field.id == "venue", let onNavigate, let target = CourseNavigation.target(building: course.building, venue: course.venueName) {
                         Button("导航到这里", systemImage: "location.fill") { onNavigate(target) }
                     }
                 }
@@ -193,18 +184,14 @@ private struct CourseSection: View {
         .alert("已复制 QQ 群号", isPresented: $copiedGroup) { Button("好", role: .cancel) {} }
         if !exams.isEmpty {
             Section("相关考试") {
-                ForEach(exams) { exam in RelatedExamRow(exam: exam) }
+                ForEach(exams) { RelatedExamRow(exam: $0) }
             }
         }
     }
 
-    private var navigationTarget: CourseNavigation.Target? {
-        CourseNavigation.target(building: course.building, venue: course.venueName)
-    }
-
     private func value(of field: String) -> String {
         switch field {
-        case "time": "\(WeekdayName.full(item.weekday)) 第\(course.begin)-\(course.end)节  \(timeText)"
+        case "time": scheduleTimeText
         case "weeks": WeekFormatter.describe(course.weeks)
         case "venue": course.locationText
         case "teacher": course.teacher
@@ -218,15 +205,10 @@ private struct CourseSection: View {
     }
 
     private func joinQQGroup() {
-        var components = URLComponents(string: "mqqapi://card/show_pslcard")!
-        components.queryItems = [
-            URLQueryItem(name: "src_type", value: "internal"),
-            URLQueryItem(name: "version", value: "1"),
-            URLQueryItem(name: "uin", value: qqGroup),
-            URLQueryItem(name: "card_type", value: "group"),
-            URLQueryItem(name: "source", value: "qrcode"),
-        ]
-        guard let url = components.url else { return }
+        let query = QueryString.encode([
+            ("src_type", "internal"), ("version", "1"), ("uin", qqGroup), ("card_type", "group"), ("source", "qrcode"),
+        ])
+        guard let url = URL(string: "mqqapi://card/show_pslcard?\(query)") else { return }
         openURL(url) { accepted in
             if !accepted {
                 UIPasteboard.general.string = qqGroup
@@ -235,34 +217,22 @@ private struct CourseSection: View {
         }
     }
 
-    private var sectionHasHeader: Bool { true }
-
     private var header: some View {
         HStack(spacing: GxuDesign.Spacing.m) {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(tint.marker)
-                .frame(width: 6, height: 28)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.marker).frame(width: 6, height: 28)
             Text(item.displayName).font(.headline)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 
-    private var timeText: String {
-        guard let first = ClassPeriods.period(course.begin), let last = ClassPeriods.period(course.end) else { return "" }
-        return "\(first.startText)–\(last.endText)"
-    }
-
     @ViewBuilder
     private func row(_ title: String, _ value: String) -> some View {
         if !value.isEmpty {
-            LabeledContent(title) {
-                Text(value).multilineTextAlignment(.trailing).textSelection(.enabled)
-            }
+            LabeledContent(title) { Text(value).multilineTextAlignment(.trailing).textSelection(.enabled) }
         }
     }
 }
-
 
 private struct RelatedExamRow: View {
     let exam: GridExam
@@ -274,8 +244,7 @@ private struct RelatedExamRow: View {
                 Text(exam.start.formatted(.dateTime.month().day().weekday(.abbreviated).locale(Locale(identifier: "zh_CN"))))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(badge).font(.caption.weight(.medium))
-                    .foregroundStyle(badge == "已结束" ? Color.secondary : Color.orange)
+                Text(badge).font(.caption.weight(.medium)).foregroundStyle(badge == "已结束" ? Color.secondary : Color.orange)
             }
             Text("\(exam.start.formatted(.dateTime.hour().minute()))–\(exam.end.formatted(.dateTime.hour().minute()))")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -285,7 +254,6 @@ private struct RelatedExamRow: View {
         .accessibilityElement(children: .combine)
     }
 }
-
 
 private struct TeacherCard: View {
     let name: String

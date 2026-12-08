@@ -100,7 +100,7 @@ public struct TheoryCourse: Codable, Sendable, Hashable, Identifiable {
         end = c.lenientInt(.end) ?? parts.last ?? begin
         let name = c.lenientString(.courseName)
         courseName = name.isEmpty ? "课程名称" : name
-        weeks = ((try? c.decodeIfPresent([Int].self, forKey: .weeks)) ?? nil) ?? []
+        weeks = (try? c.decode([Int].self, forKey: .weeks)) ?? []
         teacher = c.lenientString(.teacher)
         credits = c.lenientString(.credits)
         courseCategory = c.lenientString(.courseCategory)
@@ -109,10 +109,10 @@ public struct TheoryCourse: Codable, Sendable, Hashable, Identifiable {
         qqGroup = c.lenientString(.qqGroup)
         enrollmentCount = c.lenientInt(.enrollmentCount) ?? 0
         seatCount = c.lenientInt(.seatCount) ?? 0
-        customID = (try? c.decodeIfPresent(String.self, forKey: .customID)) ?? nil
+        customID = try? c.decode(String.self, forKey: .customID)
         let classId = c.lenientString(.classId)
         self.classId = classId.isEmpty ? nil : classId
-        isRescheduled = (try? c.decodeIfPresent(Bool.self, forKey: .isRescheduled)) ?? false
+        isRescheduled = (try? c.decode(Bool.self, forKey: .isRescheduled)) ?? false
     }
 }
 
@@ -171,22 +171,22 @@ public struct TermStartDay: Codable, Sendable, Hashable {
         term = c.lenientInt(.term) ?? 0
         day = c.lenientString(.day)
         week = c.lenientInt(.week) ?? 0
-        isCurrent = (try? c.decodeIfPresent(Bool.self, forKey: .isCurrent)) ?? false
+        isCurrent = (try? c.decode(Bool.self, forKey: .isCurrent)) ?? false
     }
 }
 
 extension KeyedDecodingContainer {
     func lenientString(_ key: Key) -> String {
-        if let value = try? decodeIfPresent(String.self, forKey: key) { return value.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
-        if let value = try? decodeIfPresent(Double.self, forKey: key) { return String(value) }
+        if let value = try? decode(String.self, forKey: key) { return value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let value = try? decode(Int.self, forKey: key) { return String(value) }
+        if let value = try? decode(Double.self, forKey: key) { return String(value) }
         return ""
     }
 
     func lenientInt(_ key: Key) -> Int? {
-        if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
-        if let value = try? decodeIfPresent(Double.self, forKey: key) { return Int(exactly: value.rounded(.towardZero)) }
-        if let value = try? decodeIfPresent(String.self, forKey: key) { return Int(value.trimmingCharacters(in: .whitespaces)) }
+        if let value = try? decode(Int.self, forKey: key) { return value }
+        if let value = try? decode(Double.self, forKey: key) { return Int(exactly: value.rounded(.towardZero)) }
+        if let value = try? decode(String.self, forKey: key) { return Int(value.trimmingCharacters(in: .whitespaces)) }
         return nil
     }
 }

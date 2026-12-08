@@ -16,6 +16,7 @@ public struct ScheduleExtraLayers: Sendable {
 }
 
 public typealias ScheduleExtraLayersProvider = @Sendable (_ studentId: String, _ term: AcademicTerm) async -> ScheduleExtraLayers
+public typealias ScheduleMapPlanProvider = @MainActor @Sendable (CourseNavigation.Target) -> MapOpenPlan
 
 public enum ScheduleFeature {
     public static var migrations: FeatureMigrations { ScheduleKit.migrations }
@@ -26,20 +27,6 @@ public enum ScheduleFeature {
     @MainActor
     public static func makeRootView(onRequestLogin: @escaping @MainActor () -> Void = {}, layers: ScheduleExtraLayersProvider? = nil) -> some View {
         ScheduleRootView(onRequestLogin: onRequestLogin, layers: layers)
-    }
-}
-
-
-public typealias ScheduleMapPlanProvider = @MainActor @Sendable (CourseNavigation.Target) -> MapOpenPlan
-
-private struct ScheduleMapPlanKey: EnvironmentKey {
-    static let defaultValue: ScheduleMapPlanProvider? = nil
-}
-
-public extension EnvironmentValues {
-    var scheduleMapPlan: ScheduleMapPlanProvider? {
-        get { self[ScheduleMapPlanKey.self] }
-        set { self[ScheduleMapPlanKey.self] = newValue }
     }
 }
 
@@ -59,13 +46,7 @@ public struct ScheduleTeacherSupport: Sendable {
     }
 }
 
-private struct ScheduleTeacherSupportKey: EnvironmentKey {
-    static let defaultValue: ScheduleTeacherSupport? = nil
-}
-
 public extension EnvironmentValues {
-    var scheduleTeacherSupport: ScheduleTeacherSupport? {
-        get { self[ScheduleTeacherSupportKey.self] }
-        set { self[ScheduleTeacherSupportKey.self] = newValue }
-    }
+    @Entry var scheduleMapPlan: ScheduleMapPlanProvider? = nil
+    @Entry var scheduleTeacherSupport: ScheduleTeacherSupport? = nil
 }

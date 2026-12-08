@@ -1,3 +1,4 @@
+import GxuAuth
 import GxuDesign
 import GxuFoundation
 import ScheduleKit
@@ -12,47 +13,33 @@ struct ScheduleBoard: View {
     var body: some View {
         VStack(spacing: 0) {
             WeekHeader(week: model.selectedWeek, termCalendar: model.termCalendar, makeupDays: model.makeupDays(inWeek: model.selectedWeek))
-            pager
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(1...model.weekCount, id: \.self) { week in
+                        WeekGridView(week: week, model: model, onSelect: onSelect, onSelectExam: onSelectExam)
+                            .containerRelativeFrame(.horizontal)
+                            .id(week)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: Binding(get: { model.selectedWeek }, set: { if let week = $0 { model.selectedWeek = week } }))
+            .scrollIndicators(.hidden)
+            .ignoresSafeArea(.container, edges: .bottom)
         }
-        .overlay(alignment: .bottom) { returnToCurrent }
+        .overlay(alignment: .bottom) {
+            if !model.isViewingCurrentWeek {
+                GlassGroup {
+                    GlassButton("回到本周", systemImage: "arrow.uturn.backward") {
+                        withAnimation(.smooth) { model.selectedWeek = min(max(model.currentWeek, 1), model.weekCount) }
+                    }
+                }
+                .padding(.bottom, GxuDesign.Spacing.m + accessoryHeight)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
         .animation(.smooth, value: model.isViewingCurrentWeek)
-    }
-
-    private var pager: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(1...model.weekCount, id: \.self) { week in
-                    WeekGridView(week: week, model: model, onSelect: onSelect, onSelectExam: onSelectExam)
-                        .containerRelativeFrame(.horizontal)
-                        .id(week)
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: weekPosition)
-        .scrollIndicators(.hidden)
-        .ignoresSafeArea(.container, edges: .bottom)
-    }
-
-    private var weekPosition: Binding<Int?> {
-        Binding(
-            get: { model.selectedWeek },
-            set: { if let week = $0 { model.selectedWeek = week } }
-        )
-    }
-
-    @ViewBuilder
-    private var returnToCurrent: some View {
-        if !model.isViewingCurrentWeek {
-            GlassGroup {
-                GlassButton("回到本周", systemImage: "arrow.uturn.backward") {
-                    withAnimation(.smooth) { model.selectedWeek = min(max(model.currentWeek, 1), model.weekCount) }
-                }
-            }
-            .padding(.bottom, GxuDesign.Spacing.m + accessoryHeight)
-            .transition(.opacity.combined(with: .scale(scale: 0.9)))
-        }
     }
 }
 
@@ -90,5 +77,42 @@ struct ScheduleWeekTitle: View {
         }
         .tint(.primary)
         .accessibilityLabel("第 \(model.selectedWeek) 周，\(model.subtitle())，选择周次\(term == nil ? "" : "或学期")")
+    }
+}
+
+public struct StaticScheduleView: View {
+    private let schedule: Schedule
+    private let termCalendar: TermCalendar
+    @Environment(\.services) private var services
+    @Environment(SchedulePreferencesStore.self) private var preferences
+    @State private var model = ScheduleViewModel()
+    @State private var detail: ConflictGroup?
+
+    public init(schedule: Schedule, termCalendar: TermCalendar) {
+        self.schedule = schedule
+        self.termCalendar = termCalendar
+    }
+
+    public var body: some View {
+        Group {
+            if model.phase == .content {
+                ScheduleBoard(model: model) { detail = $0 }
+            } else {
+                GxuLoadingView("正在加载课表…")
+            }
+        }
+        .task(id: preferences.value.palette) {
+            model.palette = preferences.value.palette
+            let campus = await CampusCalendarRepository(database: services.database).current()
+            model.loadStatic(schedule: schedule, termCalendar: termCalendar, campus: campus)
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if model.phase == .content { ScheduleWeekTitle(model: model) }
+            }
+        }
+        .sheet(item: $detail) { group in
+            CourseDetailSheet(group: group, colors: model.colors, selected: group.items[0], onChoose: { _ in }, onEditActivity: { _ in })
+        }
     }
 }
