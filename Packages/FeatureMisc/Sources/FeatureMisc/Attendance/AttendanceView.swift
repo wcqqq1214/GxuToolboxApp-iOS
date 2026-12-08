@@ -29,10 +29,10 @@ public struct AttendanceView: View {
                             Text("考勤记录").tag(AttendanceViewModel.Mode.records)
                         }
                         .pickerStyle(.segmented)
-                        .listRowBackground(Color.clear)
+                        .gxuClearListRow()
                     }
                     if let error = model.error {
-                        GxuErrorView(error.userMessage) { Task { await model.load() } }.listRowBackground(Color.clear)
+                        GxuErrorView(error.userMessage) { Task { await model.load() } }.gxuClearListRow()
                     }
                     switch model.mode {
                     case .records: records
@@ -57,7 +57,6 @@ public struct AttendanceView: View {
             var ready: Bool
         }
 
-
         @ViewBuilder
         private var needsLogin: some View {
             GxuEmptyView(
@@ -65,20 +64,19 @@ public struct AttendanceView: View {
                 systemImage: "person.badge.clock",
                 message: "考勤系统登录需要验证码，登录后再回来查看。"
             )
-            .listRowBackground(Color.clear)
+            .gxuClearListRow()
             Section {
                 NavigationLink("去登录考勤账号") { AccountFeature.makeAttendanceAccountView() }
             }
         }
 
-
         @ViewBuilder
         private var records: some View {
             if model.records.isEmpty {
                 if model.isLoading {
-                    GxuLoadingView("正在查询考勤记录…").frame(minHeight: 240).listRowBackground(Color.clear)
+                    GxuLoadingView("正在查询考勤记录…").gxuClearListRow(minHeight: 240)
                 } else if model.error == nil {
-                    GxuEmptyView("本学期暂无考勤记录", systemImage: "checkmark.circle").listRowBackground(Color.clear)
+                    GxuEmptyView("本学期暂无考勤记录", systemImage: "checkmark.circle").gxuClearListRow()
                 }
             } else {
                 Section {
@@ -97,7 +95,7 @@ public struct AttendanceView: View {
                         model.recordFilter == .abnormal ? "本学期没有迟到或缺勤记录" : "当前筛选范围内暂无考勤记录",
                         systemImage: "checkmark.circle"
                     )
-                    .listRowBackground(Color.clear)
+                    .gxuClearListRow()
                 } else {
                     ForEach(recordGroups) { group in
                         Section(group.title) {
@@ -107,7 +105,6 @@ public struct AttendanceView: View {
                 }
             }
         }
-
 
         @ViewBuilder
         private var schedule: some View {
@@ -125,9 +122,9 @@ public struct AttendanceView: View {
             }
             if model.courses.isEmpty {
                 if model.isLoading {
-                    GxuLoadingView("正在查询考勤课表…").frame(minHeight: 200).listRowBackground(Color.clear)
+                    GxuLoadingView("正在查询考勤课表…").gxuClearListRow(minHeight: 200)
                 } else if model.error == nil {
-                    GxuEmptyView("这一周没有课", systemImage: "calendar").listRowBackground(Color.clear)
+                    GxuEmptyView("这一周没有课", systemImage: "calendar").gxuClearListRow()
                 }
             }
             ForEach(model.courseGroups) { group in
@@ -167,23 +164,14 @@ private struct TermRow: View {
 }
 
 extension AttendanceState {
-    var symbol: String {
+    var style: (symbol: String, tint: Color) {
         switch self {
-        case .normal: "checkmark.circle.fill"
-        case .late: "clock.fill"
-        case .absent: "xmark.circle.fill"
-        case .notStarted: "circle"
-        case .noNeed: "minus.circle"
-        case .unknown: "questionmark.circle"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .normal: .green
-        case .late: .orange
-        case .absent: .red
-        case .notStarted, .noNeed, .unknown: .secondary
+        case .normal: ("checkmark.circle.fill", .green)
+        case .late: ("clock.fill", .orange)
+        case .absent: ("xmark.circle.fill", .red)
+        case .notStarted: ("circle", .secondary)
+        case .noNeed: ("minus.circle", .secondary)
+        case .unknown: ("questionmark.circle", .secondary)
         }
     }
 }
@@ -192,8 +180,9 @@ private struct RecordRow: View {
     let record: AttendanceRecord
 
     var body: some View {
+        let style = record.state.style
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: record.state.symbol).foregroundStyle(record.state.tint).font(.title3)
+            Image(systemName: style.symbol).foregroundStyle(style.tint).font(.title3)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.courseName).font(.headline)
@@ -201,9 +190,8 @@ private struct RecordRow: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(record.statusName.isEmpty ? record.state.label : record.statusName).font(.subheadline).foregroundStyle(record.state.tint)
-            }
+            Text(record.statusName.isEmpty ? record.state.label : record.statusName)
+                .font(.subheadline).foregroundStyle(style.tint)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -230,8 +218,9 @@ private struct CourseRow: View {
             }
             Spacer()
             if let state {
-                Label(state.label, systemImage: state.symbol)
-                    .font(.subheadline).foregroundStyle(state.tint)
+                let style = state.style
+                Label(state.label, systemImage: style.symbol)
+                    .font(.subheadline).foregroundStyle(style.tint)
             }
         }
         .padding(.vertical, 2)

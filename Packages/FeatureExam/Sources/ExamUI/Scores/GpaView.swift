@@ -9,9 +9,7 @@ public struct GpaView: View {
 
     public init() {}
 
-    public var body: some View {
-        Content(services: services)
-    }
+    public var body: some View { Content(services: services) }
 
     private struct Content: View {
         @State private var model: ScoreViewModel
@@ -44,51 +42,42 @@ public struct GpaView: View {
                 Section {
                     TermMenu(
                         years: model.years,
-                        year: Binding(get: { model.query.year }, set: { model.query.year = $0; model.query.isAll = false }),
-                        term: Binding(get: { model.query.term }, set: { model.query.term = $0; model.query.isAll = false }),
+                        year: $model.query.year,
+                        term: $model.query.term,
                         allowsWholeYear: true,
-                        isAll: Binding(get: { model.query.isAll }, set: { model.query.isAll = $0 })
+                        isAll: $model.query.isAll
                     )
                 }
-                if model.error != nil {
-                    errorSection(model.error, hasData: !model.scores.isEmpty, updatedAt: model.lastSyncedAt) {
-                        Task { await model.load() }
-                    }
-                    
-                    .listRowBackground(Color.clear)
+                errorSection(model.error, hasData: !model.scores.isEmpty, updatedAt: model.lastSyncedAt) {
+                    Task { await model.load() }
                 }
                 if !(model.error != nil && model.scores.isEmpty) {
-                Section {
-                    VStack(spacing: 4) {
-                        Text(summaryTitle).font(.footnote).foregroundStyle(.secondary)
-                        Text(model.scores.isEmpty ? "—" : GpaCalculator.format(showsWam ? result.wam : result.gpa))
-                            .font(.system(size: 40, weight: .bold, design: .rounded))
-                            .contentTransition(.numericText())
+                    Section {
+                        VStack(spacing: 4) {
+                            Text(summaryTitle).font(.footnote).foregroundStyle(.secondary)
+                            Text(model.scores.isEmpty ? "—" : GpaCalculator.format(showsWam ? result.wam : result.gpa))
+                                .font(.system(size: 40, weight: .bold, design: .rounded))
+                                .contentTransition(.numericText())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                        Picker("指标", selection: $showsWam) {
+                            Text("平均学分绩点").tag(false)
+                            Text("加权平均成绩").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowSeparator(.hidden)
                     }
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                    Picker("指标", selection: $showsWam) {
-                        Text("平均学分绩点").tag(false)
-                        Text("加权平均成绩").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowSeparator(.hidden)
-                }
                 }
                 if !model.scores.isEmpty {
-                    if grouped {
-                        ForEach(Array(model.countedGroups.enumerated()), id: \.element.id) { index, group in
-                            Section {
-                                ForEach(group.scores) { ScoreLine(score: $0, isRetake: resolution.retakeIDs.contains($0.id)) }
-                            } header: {
-                                if index == 0 { header(group.title) } else { Text(group.title) }
-                            }
-                        }
-                    } else {
+                    let sections = grouped
+                        ? model.countedGroups.map { ($0.id, $0.title, $0.scores) }
+                        : [("single", "课程", resolution.counted)]
+                    ForEach(Array(sections.enumerated()), id: \.element.0) { index, section in
                         Section {
-                            ForEach(resolution.counted) { ScoreLine(score: $0, isRetake: resolution.retakeIDs.contains($0.id)) }
+                            ForEach(section.2) { ScoreLine(score: $0, isRetake: resolution.retakeIDs.contains($0.id)) }
                         } header: {
-                            header("课程")
+                            if index == 0 { header(section.1) } else { Text(section.1) }
                         }
                     }
                 }
@@ -154,7 +143,6 @@ enum GpaMethodText {
 
     官方条文针对毕业成绩档案；工具箱把它用于当前选择的全部范围：同一门课（课程名和学分都相同）在范围内只计算一次，取最高成绩，分数相同取最新的一次，及格与否都一样。看"全部学期"或某学年的"全学年"时按范围内的成绩合并，看单个学期时只算该学期的成绩。有多次修读的课程在列表里显示实际计入的成绩并标注"重修"。公式不变，不及格课程的学分仍计入分母。成绩查询页仍显示全部原始记录。官方结果以教务处为准。
     """
-
 
     static let full = """
     文本来源：《广西大学普通本科学生课程修读、考核及成绩管理办法（2019年修订）》

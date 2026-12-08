@@ -53,8 +53,7 @@ final class AttendanceViewModel {
         let t = TermOptions.defaultTerm()
         selection = Selection(year: t.year, term: t.term)
         #if DEBUG
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("-GxuAttendanceSchedule") { mode = .schedule }
+        if ProcessInfo.processInfo.arguments.contains("-GxuAttendanceSchedule") { mode = .schedule }
         #endif
     }
 
@@ -69,9 +68,6 @@ final class AttendanceViewModel {
         week = AttendanceWeek.initial(year: selection.year, term: selection.term, startDays: startDays)
         hasResolvedTermContext = true
     }
-
-    var summary: AttendanceSummary { AttendanceSummary(records) }
-    var visibleRecords: [AttendanceRecord] { recordFilter.visible(records) }
 
     private func rebuildRecordCaches() {
         var abnormal = 0
@@ -93,16 +89,25 @@ final class AttendanceViewModel {
 
     private func resetForSelection() {
         loadedRecordsKey = nil
-        records = []; courses = []; totalWeeks = 20; error = nil
+        records = []
+        courses = []
+        totalWeeks = 20
+        error = nil
         week = AttendanceWeek.initial(year: selection.year, term: selection.term, startDays: startDays)
         loadVersion += 1
     }
 
     private func checkAccess() -> Bool {
         switch services.accounts.states[.attendance] {
-        case .authenticated?: access = .ok; return true
-        case .needsRelogin?: access = .expired; return false
-        default: access = .notLoggedIn; return false
+        case .authenticated?:
+            access = .ok
+            return true
+        case .needsRelogin?:
+            access = .expired
+            return false
+        default:
+            access = .notLoggedIn
+            return false
         }
     }
 
@@ -111,7 +116,7 @@ final class AttendanceViewModel {
         case GxuError.notLoggedIn(.attendance): access = .notLoggedIn
         case GxuError.sessionExpired(.attendance): access = .expired
         case is CancellationError: break
-        default: self.error = (error as? GxuError) ?? .network(error.localizedDescription)
+        default: self.error = error.gxuError
         }
     }
 
@@ -120,52 +125,34 @@ final class AttendanceViewModel {
         error = nil
         loadVersion += 1
         let version = loadVersion
-        let selection = selection, week = week, mode = mode
+        let selection = selection
+        let week = week
+        let wantSchedule = mode == .schedule
         let studentId = services.accounts.studentId
         let token = services.accounts.attendance?.token
+        let userId = services.accounts.attendance?.loginInfo?.userId
         let recordsKey = RecordsKey(selection: selection, studentId: studentId, token: token)
         let needsRecords = forceRecords || loadedRecordsKey != recordsKey
         isLoading = true
         defer { if version == loadVersion { isLoading = false } }
         do {
-            if needsRecords && mode == .schedule {
-                let userId = services.accounts.attendance?.loginInfo?.userId
-                async let recordsTask = api.records(year: selection.year, term: selection.term)
-                if let userId {
-                    async let scheduleTask = api.schedule(year: selection.year, term: selection.term, week: week, userId: userId)
-                    let loadedRecords = try await recordsTask
-                    guard version == loadVersion, !Task.isCancelled,
-                          services.accounts.studentId == studentId,
-                          services.accounts.attendance?.token == token else { return }
-                    records = loadedRecords
-                    loadedRecordsKey = recordsKey
-                    AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
-                    let loaded = try await scheduleTask
-                    guard version == loadVersion else { return }
-                    courses = loaded?.courses ?? []
-                    totalWeeks = max(loaded?.totalWeeks ?? 20, 1)
-                    self.week = min(max(self.week, 1), totalWeeks)
-                } else {
-                    let loadedRecords = try await recordsTask
-                    guard version == loadVersion, !Task.isCancelled,
-                          services.accounts.studentId == studentId,
-                          services.accounts.attendance?.token == token else { return }
-                    records = loadedRecords
-                    loadedRecordsKey = recordsKey
-                    AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
-                    throw GxuError.sessionExpired(.attendance)
-                }
-            } else if needsRecords {
-                let loadedRecords = try await api.records(year: selection.year, term: selection.term)
+            async let recordsTask: [AttendanceRecord]? = needsRecords
+                ? try await api.records(year: selection.year, term: selection.term)
+                : nil
+            async let scheduleTask: (courses: [AttendanceCourse], totalWeeks: Int)? = (wantSchedule && userId != nil)
+                ? try await api.schedule(year: selection.year, term: selection.term, week: week, userId: userId!)
+                : nil
+            if let loadedRecords = try await recordsTask {
                 guard version == loadVersion, !Task.isCancelled,
                       services.accounts.studentId == studentId,
                       services.accounts.attendance?.token == token else { return }
                 records = loadedRecords
                 loadedRecordsKey = recordsKey
                 AttendanceRecordCache.save(services, loadedRecords, year: selection.year, term: selection.term)
-            } else if mode == .schedule {
-                guard let userId = services.accounts.attendance?.loginInfo?.userId else { throw GxuError.sessionExpired(.attendance) }
-                let loaded = try await api.schedule(year: selection.year, term: selection.term, week: week, userId: userId)
+            }
+            if wantSchedule {
+                guard userId != nil else { throw GxuError.sessionExpired(.attendance) }
+                let loaded = try await scheduleTask
                 guard version == loadVersion else { return }
                 courses = loaded?.courses ?? []
                 totalWeeks = max(loaded?.totalWeeks ?? 20, 1)
@@ -228,6 +215,12 @@ struct AttendanceDayGroup: Equatable, Identifiable {
             .sorted { $0.day > $1.day }
     }
 
+    static func groupCourses(_ courses: [AttendanceCourse], calendar: Calendar = .current) -> [AttendanceCourseGroup] {
+        Dictionary(grouping: courses, by: \.day)
+            .map { AttendanceCourseGroup(day: $0.key, courses: $0.value.sorted { $0.firstPeriod < $1.firstPeriod }, calendar: calendar) }
+            .sorted { $0.day < $1.day }
+    }
+
     static func title(of day: String, calendar: Calendar = .current) -> String {
         guard let date = AttendanceDay.parse(day, calendar: calendar) else { return day }
         let c = calendar.dateComponents([.month, .day], from: date)
@@ -246,13 +239,5 @@ struct AttendanceCourseGroup: Equatable, Identifiable {
         self.day = day
         self.title = AttendanceDayGroup.title(of: day, calendar: calendar)
         self.courses = courses
-    }
-}
-
-extension AttendanceDayGroup {
-    static func groupCourses(_ courses: [AttendanceCourse], calendar: Calendar = .current) -> [AttendanceCourseGroup] {
-        Dictionary(grouping: courses, by: \.day)
-            .map { AttendanceCourseGroup(day: $0.key, courses: $0.value.sorted { $0.firstPeriod < $1.firstPeriod }, calendar: calendar) }
-            .sorted { $0.day < $1.day }
     }
 }

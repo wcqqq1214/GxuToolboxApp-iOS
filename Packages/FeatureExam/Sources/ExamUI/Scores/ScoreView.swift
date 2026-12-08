@@ -10,9 +10,7 @@ public struct ScoreView: View {
 
     public init(pendingSource: (any PendingCourseSource)? = nil) { self.pendingSource = pendingSource }
 
-    public var body: some View {
-        Content(services: services, pendingSource: pendingSource)
-    }
+    public var body: some View { Content(services: services, pendingSource: pendingSource) }
 
     private struct Content: View {
         @State private var model: ScoreViewModel
@@ -28,27 +26,27 @@ public struct ScoreView: View {
             let visiblePending = self.visiblePending
             List {
                 Section {
-                    TermMenu(years: model.years, year: yearBinding, term: termBinding, allowsWholeYear: true,
-                             isAll: Binding(get: { model.query.isAll }, set: { model.query.isAll = $0 }))
+                    TermMenu(
+                        years: model.years,
+                        year: $model.query.year,
+                        term: $model.query.term,
+                        allowsWholeYear: true,
+                        isAll: $model.query.isAll
+                    )
                 } footer: {
                     if !model.scores.isEmpty { status(visibleCount: visibleScores.count) }
                 }
-                if model.error != nil {
-                    errorSection(model.error, hasData: !model.scores.isEmpty, updatedAt: model.lastSyncedAt) {
-                        Task { await model.load() }
-                    }
-                    
-                    .listRowBackground(Color.clear)
+                errorSection(model.error, hasData: !model.scores.isEmpty, updatedAt: model.lastSyncedAt) {
+                    Task { await model.load() }
                 }
                 if model.scores.isEmpty && model.pending.isEmpty {
                     if model.isLoading {
-                        GxuLoadingView("正在查询成绩…").frame(minHeight: 240).listRowBackground(Color.clear)
+                        GxuLoadingView("正在查询成绩…").gxuClearListRow(minHeight: 240)
                     } else if model.error == nil {
-                        GxuEmptyView("暂无成绩", systemImage: "list.bullet.clipboard").listRowBackground(Color.clear)
+                        GxuEmptyView("暂无成绩", systemImage: "list.bullet.clipboard").gxuClearListRow()
                     }
                 } else if visibleScores.isEmpty && visiblePending.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
+                    ContentUnavailableView.search(text: searchText).gxuClearListRow()
                 } else {
                     if !visibleScores.isEmpty {
                         if model.query.isAll || model.query.term == nil {
@@ -64,13 +62,10 @@ public struct ScoreView: View {
                         }
                     }
                     if !visiblePending.isEmpty {
-                        Section {
+                        Section("未出分科目") {
                             ForEach(visiblePending) { course in
-                                Text(course.displayName)
-                                    .accessibilityValue("未出分")
+                                Text(course.displayName).accessibilityValue("未出分")
                             }
-                        } header: {
-                            Text("未出分科目")
                         }
                     }
                 }
@@ -81,11 +76,7 @@ public struct ScoreView: View {
             .searchable(text: $searchText, prompt: "搜索课程或教师")
             .onChange(of: model.query) { expanded = nil }
             .toolbar {
-                NavigationLink {
-                    GpaView()
-                } label: {
-                    Label("绩点计算器", systemImage: "function")
-                }
+                NavigationLink { GpaView() } label: { Label("绩点计算器", systemImage: "function") }
             }
             .task { await model.resolveInitialTerm() }
             .task(id: LoadKey(value: model.query, ready: model.isQueryReady)) { await model.load() }
@@ -100,12 +91,16 @@ public struct ScoreView: View {
         }
 
         private func row(_ score: Score) -> some View {
-            ScoreRow(score: score, isExpanded: expanded == score.id, usual: model.usual[score.id],
-                     onToggle: {
-                         expanded = expanded == score.id ? nil : score.id
-                         if expanded != nil { Task { await model.loadUsual(for: score) } }
-                     },
-                     onRetry: { Task { await model.loadUsual(for: score) } })
+            ScoreRow(
+                score: score,
+                isExpanded: expanded == score.id,
+                usual: model.usual[score.id],
+                onToggle: {
+                    expanded = expanded == score.id ? nil : score.id
+                    if expanded != nil { Task { await model.loadUsual(for: score) } }
+                },
+                onRetry: { Task { await model.loadUsual(for: score) } }
+            )
         }
 
         private func status(visibleCount: Int) -> Text {
@@ -116,14 +111,6 @@ public struct ScoreView: View {
                 .textScale(.secondary)
                 .foregroundStyle(Color.secondary.opacity(0.9))
             return Text("\(count) · \(sync)")
-        }
-
-        private var yearBinding: Binding<Int> {
-            Binding(get: { model.query.year }, set: { model.query.year = $0; model.query.isAll = false })
-        }
-
-        private var termBinding: Binding<Int?> {
-            Binding(get: { model.query.term }, set: { model.query.term = $0; model.query.isAll = false })
         }
     }
 }

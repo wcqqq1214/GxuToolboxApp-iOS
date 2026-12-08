@@ -23,6 +23,16 @@ struct TermMenu: View {
         isAll?.wrappedValue == true ? "全部学期" : "\(year)–\(year + 1) \(termName)"
     }
 
+    private func resettingAll<T>(_ binding: Binding<T>) -> Binding<T> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: {
+                binding.wrappedValue = $0
+                isAll?.wrappedValue = false
+            }
+        )
+    }
+
     var body: some View {
         LabeledContent("学期") {
             Menu {
@@ -33,12 +43,12 @@ struct TermMenu: View {
                     }
                     Divider()
                 }
-                Picker("学年", selection: $year) {
+                Picker("学年", selection: resettingAll($year)) {
                     ForEach(years.contains(year) ? years : (years + [year]).sorted(), id: \.self) {
                         Text(verbatim: "\($0)–\($0 + 1) 学年").tag($0)
                     }
                 }
-                Picker("学期", selection: $term) {
+                Picker("学期", selection: resettingAll($term)) {
                     Text("秋季").tag(Int?.some(1))
                     Text("春季").tag(Int?.some(2))
                     if allowsWholeYear { Text("全学年").tag(Int?.none) }
@@ -63,9 +73,9 @@ struct LoadKey<Value: Hashable>: Hashable {
 func errorSection(_ error: GxuError?, hasData: Bool, updatedAt: Date? = nil, retry: @escaping () -> Void) -> some View {
     if let error {
         if hasData {
-            GxuStaleBanner(updatedAt: updatedAt, message: error.userMessage)
+            GxuStaleBanner(updatedAt: updatedAt, message: error.userMessage).gxuClearListRow()
         } else {
-            GxuErrorView(error.userMessage, retry: retry)
+            GxuErrorView(error.userMessage, retry: retry).gxuClearListRow()
         }
     }
 }

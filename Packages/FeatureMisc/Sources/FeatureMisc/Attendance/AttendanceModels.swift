@@ -1,7 +1,8 @@
 import Foundation
+import GxuAuth
 import GxuFoundation
 import GxuNetworking
-
+import GxuStorage
 
 public enum AttendanceCalendarID {
     public static func id(year: Int, term: Int) -> Int { 2 * year + term - 4033 }
@@ -35,6 +36,7 @@ public struct AttendanceRecord: Codable, Sendable, Hashable, Identifiable {
 
     public var state: AttendanceState { AttendanceState(id: statusCode) }
     public var id: String { "\(date)|\(courseName)|\(periodRange)|\(statusName)" }
+    public var isAbnormal: Bool { statusCode == 2 || statusCode == 4 }
 
     public init(date: String, courseName: String, roomName: String = "", statusCode: Int?, statusName: String = "", periodText: String = "", periodRange: String = "") {
         self.date = date
@@ -70,8 +72,6 @@ public struct AttendanceRecord: Codable, Sendable, Hashable, Identifiable {
         try c.encode(periodText, forKey: .periodLabel)
         try c.encode(periodRange, forKey: .periodRange)
     }
-
-    public var isAbnormal: Bool { statusCode == 2 || statusCode == 4 }
 }
 
 struct AttendanceRecordPage: Decodable, Sendable {
@@ -111,7 +111,7 @@ struct AttendanceSchedule: Decodable, Sendable {
                 date = c.lenientText(.date)
                 subjectId = c.lenientInt(.subjectId)
                 subjectName = c.lenientText(.subjectName)
-                periods = ((try? c.decodeIfPresent([Int].self, forKey: .periods)) ?? nil) ?? []
+                periods = (try? c.decodeIfPresent([Int].self, forKey: .periods)) ?? []
                 connectedCount = c.lenientInt(.connectedCount) ?? 0
                 roomName = c.lenientText(.roomName)
             }
@@ -159,10 +159,7 @@ struct AttendanceSchedule: Decodable, Sendable {
 
 enum AttendanceDay {
     static func parse(_ text: String, calendar: Calendar = .current) -> Date? {
-        var calendar = calendar
-        if calendar.identifier != .gregorian {
-            var g = Calendar(identifier: .gregorian); g.timeZone = calendar.timeZone; g.locale = calendar.locale; calendar = g
-        }
+        let calendar = calendar.gregorianEquivalent
         let parts = text.prefix(10).split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         let comps = DateComponents(year: parts[0], month: parts[1], day: parts[2])
@@ -170,21 +167,6 @@ enum AttendanceDay {
         let back = calendar.dateComponents([.year, .month, .day], from: date)
         guard back.year == parts[0], back.month == parts[1], back.day == parts[2] else { return nil }
         return date
-    }
-}
-
-private extension KeyedDecodingContainer {
-    func lenientText(_ key: Key) -> String {
-        if let v = try? decodeIfPresent(String.self, forKey: key) { return v.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let v = try? decodeIfPresent(Int.self, forKey: key) { return String(v) }
-        return ""
-    }
-
-    func lenientInt(_ key: Key) -> Int? {
-        if let v = try? decodeIfPresent(Int.self, forKey: key) { return v }
-        if let v = try? decodeIfPresent(Double.self, forKey: key), v.isFinite, abs(v) < 1e15 { return Int(v) }
-        if let v = try? decodeIfPresent(String.self, forKey: key) { return Int(v.trimmingCharacters(in: .whitespaces)) }
-        return nil
     }
 }
 
@@ -210,20 +192,55 @@ public struct AttendanceAPI: Sendable {
     public init(backend: any BackendAPI) { self.backend = backend }
 
     public func records(year: Int, term: Int) async throws -> [AttendanceRecord] {
-        let page = try await backend.getData(
+        try await backend.getData(
             "/attendance/v2/personal",
             query: ["calendarId": String(AttendanceCalendarID.id(year: year, term: term)), "pageSize": "500", "orderBy": "day DESC"],
             auth: .attendance, as: AttendanceRecordPage?.self
-        )
-        return page?.items ?? []
+        )?.items ?? []
     }
 
     func schedule(year: Int, term: Int, week: Int, userId: Int) async throws -> (courses: [AttendanceCourse], totalWeeks: Int)? {
-        let table = try await backend.getData(
+        try await backend.getData(
             "/attendance/v2/schedule",
             query: ["calendarId": String(AttendanceCalendarID.id(year: year, term: term)), "currentWeek": String(week), "userId": String(userId)],
             auth: .attendance, as: AttendanceSchedule?.self
-        )
-        return table.map { ($0.courses(), $0.totalWeeks) }
+        ).map { ($0.courses(), $0.totalWeeks) }
+    }
+}
+
+public enum AttendanceRecordCache {
+    private static func key(_ studentId: String, _ year: Int, _ term: Int, _ attendanceUserId: Int?) -> SharedKey<[AttendanceRecord]> {
+        SharedKey("attendance.records.v2.\(studentId).\(year).\(term).\(attendanceUserId.map(String.init) ?? "unknown")")
+    }
+
+    public static func cached(store: any SharedStore, studentId: String?, year: Int, term: Int, attendanceUserId: Int? = nil) -> [AttendanceRecord] {
+        guard let studentId = clean(studentId) else { return [] }
+        return store.value(key(studentId, year, term, attendanceUserId)) ?? []
+    }
+
+    @MainActor static func save(_ services: AppServices, _ records: [AttendanceRecord], year: Int, term: Int) {
+        guard let studentId = clean(services.accounts.studentId) else { return }
+        services.shared.set(records, for: key(studentId, year, term, services.accounts.attendance?.loginInfo?.userId))
+    }
+
+    @discardableResult
+    @MainActor public static func refresh(services: AppServices, year: Int, term: Int) async -> [AttendanceRecord] {
+        let studentId = clean(services.accounts.studentId)
+        let attendanceUserId = services.accounts.attendance?.loginInfo?.userId
+        let token = services.accounts.attendance?.token
+        guard services.accounts.states[.attendance] == .authenticated, studentId != nil else { return [] }
+        if let records = try? await AttendanceAPI(backend: services.backend).records(year: year, term: term),
+           !Task.isCancelled, clean(services.accounts.studentId) == studentId,
+           services.accounts.attendance?.loginInfo?.userId == attendanceUserId,
+           services.accounts.attendance?.token == token {
+            save(services, records, year: year, term: term)
+            return records
+        }
+        return cached(store: services.shared, studentId: studentId, year: year, term: term, attendanceUserId: attendanceUserId)
+    }
+
+    private static func clean(_ id: String?) -> String? {
+        guard let id = id?.trimmingCharacters(in: .whitespaces), !id.isEmpty else { return nil }
+        return id
     }
 }

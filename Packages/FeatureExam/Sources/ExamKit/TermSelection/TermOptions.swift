@@ -5,8 +5,7 @@ import ScheduleKit
 
 public enum TermOptions {
     public static func academicYear(now: Date = .now, calendar: Calendar = .current) -> Int {
-        let calendar = calendar.gregorianEquivalent
-        let c = calendar.dateComponents([.year, .month], from: now)
+        let c = calendar.gregorianEquivalent.dateComponents([.year, .month], from: now)
         return (c.month ?? 1) < 9 ? (c.year ?? 0) - 1 : (c.year ?? 0)
     }
 
@@ -58,12 +57,7 @@ public struct TermContext: Equatable, Sendable {
 public func resolveTermContext(services: AppServices) async -> TermContext {
     async let info = ScheduleRepository(backend: services.backend, database: services.database).currentTermInfo()
     let studentId = services.accounts.studentId
-    let profile: UserProfile?
-    if let studentId {
-        profile = try? await services.profiles.profile(studentId: studentId)
-    } else {
-        profile = nil
-    }
+    let profile: UserProfile? = if let studentId { try? await services.profiles.profile(studentId: studentId) } else { nil }
     let current = await info
     return TermContext(
         term: TermOptions.initialTerm(current: current?.term, isStarted: current?.isStarted ?? true, enrollmentYear: profile?.enrollmentYear),

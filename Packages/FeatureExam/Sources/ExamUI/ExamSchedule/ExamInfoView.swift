@@ -1,19 +1,81 @@
 import ExamKit
+import Foundation
 import GxuAuth
 import GxuDesign
 import GxuFoundation
+import Observation
 import ScheduleKit
 import ScheduleUI
 import SwiftUI
+
+@MainActor @Observable
+final class ExamInfoViewModel {
+    var term: AcademicTerm
+    private(set) var sections = ExamSections()
+    private(set) var isLoading = false
+    private(set) var hasResolvedInitialTerm = false
+    private(set) var years = TermOptions.years(enrollmentYear: nil)
+    private(set) var error: GxuError?
+
+    private let api: ExamAPI
+    private let repo: ExamRepository
+    private let services: AppServices
+
+    init(services: AppServices, term: AcademicTerm = TermOptions.defaultTerm()) {
+        self.services = services
+        self.api = ExamAPI(backend: services.backend)
+        self.repo = ExamRepository(database: services.database)
+        self.term = term
+    }
+
+    var totalCount: Int { sections.notPast.count + sections.past.count }
+    var hasData: Bool { totalCount > 0 }
+
+    func resolveInitialTerm() async {
+        guard !hasResolvedInitialTerm else { return }
+        let context = await resolveTermContext(services: services)
+        term = context.term
+        years = context.years
+        hasResolvedInitialTerm = true
+    }
+
+    func load() async {
+        guard hasResolvedInitialTerm else { return }
+        guard let studentId = services.accounts.studentId else {
+            error = .notLoggedIn(.jw)
+            return
+        }
+        let term = term
+        error = nil
+        isLoading = true
+        defer { if self.term == term { isLoading = false } }
+
+        if let cached = try? await repo.exams(studentId: studentId, term: term), !Task.isCancelled, self.term == term {
+            apply(cached)
+        }
+        do {
+            let remote = try await api.exams(term)
+            guard !Task.isCancelled, self.term == term else { return }
+            try await repo.replaceExams(remote, studentId: studentId, term: term)
+            apply(remote)
+        } catch is CancellationError {
+        } catch {
+            if self.term == term { self.error = error.gxuError }
+        }
+    }
+
+    private func apply(_ exams: [Exam]) {
+        let now = Date.now
+        sections = ExamSorting.sections(exams.map { ExamItem($0, now: now) })
+    }
+}
 
 public struct ExamInfoView: View {
     @Environment(\.services) private var services
 
     public init() {}
 
-    public var body: some View {
-        Content(services: services)
-    }
+    public var body: some View { Content(services: services) }
 
     private struct Content: View {
         @State private var model: ExamInfoViewModel
@@ -26,20 +88,14 @@ public struct ExamInfoView: View {
         var body: some View {
             List {
                 Section { TermMenu(years: model.years, year: yearBinding, term: termBinding) }
-                if model.error != nil {
-                    errorSection(model.error, hasData: model.hasData) { Task { await model.load() } }
-                        
-                        .listRowBackground(Color.clear)
-                }
+                errorSection(model.error, hasData: model.hasData) { Task { await model.load() } }
                 if model.hasData {
                     section("即将开考", model.sections.notPast)
                     section("已结束", model.sections.past)
                 } else if model.isLoading {
-                    GxuLoadingView("正在查询考试安排…")
-                        .frame(minHeight: 240).listRowBackground(Color.clear)
+                    GxuLoadingView("正在查询考试安排…").gxuClearListRow(minHeight: 240)
                 } else if model.error == nil {
-                    GxuEmptyView("本学期暂无考试安排", systemImage: "calendar")
-                        .listRowBackground(Color.clear)
+                    GxuEmptyView("本学期暂无考试安排", systemImage: "calendar").gxuClearListRow()
                 }
             }
             .navigationTitle("考试信息")
@@ -61,19 +117,19 @@ public struct ExamInfoView: View {
 
         private func detailExam(_ item: ExamItem) -> GridExam? {
             guard let start = item.date, let end = item.endsAt, end > start else { return nil }
-            return GridExam(id: item.id, title: item.exam.course, location: item.exam.classroom,
-                            seat: item.exam.seatText, kind: item.exam.type, start: start, end: end)
+            return GridExam(
+                id: item.id, title: item.exam.course, location: item.exam.classroom,
+                seat: item.exam.seatText, kind: item.exam.type, start: start, end: end
+            )
         }
 
         @ViewBuilder
         private func section(_ title: String, _ items: [ExamItem]) -> some View {
             if !items.isEmpty {
-                Section {
+                Section(title) {
                     ForEach(items) { item in
                         if let exam = detailExam(item) {
-                            Button {
-                                selectedExam = exam
-                            } label: {
+                            Button { selectedExam = exam } label: {
                                 HStack {
                                     ExamRow(item: item)
                                     Image(systemName: "chevron.right")
@@ -89,8 +145,6 @@ public struct ExamInfoView: View {
                             ExamRow(item: item)
                         }
                     }
-                } header: {
-                    Text(title)
                 }
             }
         }

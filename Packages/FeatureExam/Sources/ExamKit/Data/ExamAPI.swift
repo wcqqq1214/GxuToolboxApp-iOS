@@ -7,12 +7,11 @@ public struct ExamAPI: Sendable {
     public init(backend: any BackendAPI) { self.backend = backend }
 
     public func exams(_ term: AcademicTerm) async throws -> [Exam] {
-        let list = try await backend.getData(
+        try await backend.getData(
             "/jw/exam",
             query: ["year": String(term.year), "term": String(term.term)],
             as: [Exam]?.self
-        )
-        return list ?? []
+        ) ?? []
     }
 }
 
@@ -36,8 +35,8 @@ public struct ScoreAPI: Sendable {
         var totalCount: Int?
         repeat {
             try Task.checkCancellation()
-            var query = filters
-            query.merge(["pageSize": "1000", "pageNo": String(pageNumber), "orderBy": "desc", "order": "cjbdsj"]) { _, new in new }
+            var query = ["pageSize": "1000", "pageNo": String(pageNumber), "orderBy": "desc", "order": "cjbdsj"]
+            for (key, value) in filters { query[key] = value }
             let page = try await backend.getData("/jw/score", query: query, as: ScorePage?.self)
             guard let page else {
                 if pageNumber == 1 { return [] }
@@ -64,11 +63,10 @@ public struct ScoreAPI: Sendable {
     }
 
     public func usualScores(year: Int, term: Int, id: String) async throws -> [UsualScoreItem] {
-        let list = try await backend.getData(
+        try await backend.getData(
             "/jw/score/usual",
             query: ["year": String(year), "term": String(term), "id": id],
             as: [UsualScoreItem]?.self
-        )
-        return list ?? []
+        ) ?? []
     }
 }

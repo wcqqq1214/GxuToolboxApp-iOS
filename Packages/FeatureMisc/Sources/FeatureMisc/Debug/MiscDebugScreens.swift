@@ -23,8 +23,7 @@ public enum MiscDebugScreens {
                     .navigationDestination(for: String.self) { page in
                         Group {
                             switch page {
-                            case "c-teachers": TeacherSearchView()
-                            case "c-teachers-results": TeacherSearchView()
+                            case "c-teachers", "c-teachers-results": TeacherSearchView()
                             case "c-teacher-detail": TeacherDetailView(teacher: TeacherSummary(id: "1", name: "张明", unit: "计算机与电子信息学院", picURL: "http://prof.gxu.edu.cn/images/icon-teacher.jpg"))
                             case "c-teacher-leader": TeacherDetailView(teacher: .leader(SchoolLeaders.all[0].leaders[0]), leader: SchoolLeaders.all[0].leaders[0])
                             default: AttendanceView()
@@ -43,7 +42,7 @@ public enum MiscDebugScreens {
         let credentials = InMemoryCredentialStore([.jw: Credential(username: "2025000000", password: "demo")])
         let jw = JwSessionManager(credentials: credentials, transport: client)
         let defaults = UserDefaults(suiteName: "gxu.debug.attendance")!
-        defaults.set(try? JSONEncoder().encode(AttendanceLoginInfo.debug), forKey: "attendance.loginInfo")
+        defaults.set(try? GxuJSON.encode(AttendanceLoginInfo.debug), forKey: "attendance.loginInfo")
         let attendance = AttendanceSession(transport: client, tokens: InMemoryTokenStore("debug"), defaults: defaults)
         let state: AuthState? = name == "c-attendance-expired" ? .needsRelogin : name == "c-attendance-nologin" ? nil : .authenticated
         var states: [AuthSystem: AuthState] = [.jw: .authenticated]
@@ -59,24 +58,21 @@ public enum MiscDebugScreens {
 
 private extension AttendanceLoginInfo {
     static var debug: AttendanceLoginInfo {
-        try! JSONDecoder().decode(AttendanceLoginInfo.self, from: Data(#"{"userId":1,"userNo":"2025000000","userName":"演示同学","currentWeek":10}"#.utf8))
+        try! GxuJSON.decode(AttendanceLoginInfo.self, from: Data(#"{"userId":1,"userNo":"2025000000","userName":"演示同学","currentWeek":10}"#.utf8))
     }
 }
 
 private struct StubBackend: BackendAPI {
     func get<T: Decodable & Sendable>(_ path: String, query: [String: String], auth: AuthSystem?, as type: T.Type) async throws -> T {
-        let inner: String
+        let json: String
         switch path {
-        case "/attendance/v2/personal": inner = Self.records
-        case "/attendance/v2/schedule": inner = Self.schedule
-        case "/teachers/search":
-            return try JSONDecoder().decode(type, from: Data(Self.teacherSearch.utf8))
-        case "/teachers/profile":
-            let json = query["school"] == "校领导" ? Self.leaderProfile : Self.teacherProfile
-            return try JSONDecoder().decode(type, from: Data(json.utf8))
+        case "/attendance/v2/personal": json = #"{"code":200,"data":\#(Self.records)}"#
+        case "/attendance/v2/schedule": json = #"{"code":200,"data":\#(Self.schedule)}"#
+        case "/teachers/search": json = Self.teacherSearch
+        case "/teachers/profile": json = query["school"] == "校领导" ? Self.leaderProfile : Self.teacherProfile
         default: throw GxuError.network("调试数据不支持 \(path)")
         }
-        return try JSONDecoder().decode(type, from: Data(#"{"code":200,"data":\#(inner)}"#.utf8))
+        return try GxuJSON.decode(type, from: Data(json.utf8))
     }
 
     func post<T: Decodable & Sendable, Body: Encodable & Sendable>(_ path: String, body: Body, auth: AuthSystem?, as type: T.Type) async throws -> T {
