@@ -4,6 +4,10 @@ import QuickLook
 import SwiftUI
 import WebKit
 
+private func joinedMeta(_ parts: String...) -> String {
+    parts.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
 public struct OAFilesView: View {
     @Environment(\.services) private var services
     private let demo: Bool
@@ -22,8 +26,8 @@ public struct OAFilesView: View {
                     NavigationLink { OAFileDetailView(row: row, demo: model.isDemo) { model.didRead($0) } } label: { Row(row: row) }
                 }
                 if model.hasMore && !model.rows.isEmpty && !model.isDemo {
-                    HStack { Spacer(); ProgressView(); Spacer() }
-                        .listRowBackground(Color.clear)
+                    ProgressView().frame(maxWidth: .infinity)
+                        .gxuClearListRow()
                         .task { await model.loadMore() }
                 }
             }
@@ -75,11 +79,11 @@ public struct OAFilesView: View {
                     if row.isUrgent { Text("急").font(.caption.bold()).foregroundStyle(.red) }
                     Text(row.title).font(.headline).lineLimit(2)
                 }
-                Text([row.fileNum, row.date].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(joinedMeta(row.fileNum, row.date))
                     .font(.footnote).foregroundStyle(.secondary)
-                if !row.department.isEmpty || !row.typeName.isEmpty {
-                    Text([row.typeName, row.department].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                let sub = joinedMeta(row.typeName, row.department)
+                if !sub.isEmpty {
+                    Text(sub).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 2)
@@ -104,7 +108,7 @@ struct OAFileDetailView: View {
                     VStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(detail.title.isEmpty ? model.row.title : detail.title).font(.headline)
-                            Text([detail.fileNum, detail.date, detail.department].filter { !$0.isEmpty }.joined(separator: " · "))
+                            Text(joinedMeta(detail.fileNum, detail.date, detail.department))
                                 .font(.footnote).foregroundStyle(.secondary)
                             if let message = model.readError {
                                 Text(message).font(.footnote).foregroundStyle(.red)
@@ -149,6 +153,30 @@ struct OAFileDetailView: View {
     }
 }
 
+enum OAHTML {
+    static func isPlainText(_ body: String) -> Bool {
+        body.range(of: #"<\s*(p|br|div|table|ul|ol|li|h[1-6]|section|article|blockquote|pre)\b"#, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    static func wrap(_ body: String) -> String {
+        let bodyClass = isPlainText(body) ? "plain" : "rich"
+        return """
+        <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+        :root{color-scheme:light dark}
+        body{font:-apple-system-body;font-size:17px;line-height:1.7;margin:0;padding:12px 16px 32px;word-wrap:break-word;overflow-wrap:anywhere}
+        body.plain{white-space:pre-wrap}
+        p{margin:0 0 .8em}
+        img,video{max-width:100%;height:auto}
+        table{max-width:100%;border-collapse:collapse}
+        td,th{border:1px solid rgba(128,128,128,.5);padding:6px 8px}
+        div,table,td,p{max-width:100%}
+        </style>
+        </head><body class="\(bodyClass)">\(body)</body></html>
+        """
+    }
+}
+
 struct HTMLView: UIViewRepresentable {
     let html: String
 
@@ -161,13 +189,11 @@ struct HTMLView: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .clear
-        view.loadHTMLString(Self.wrapped(html), baseURL: URL(string: "https://oa.gxu.edu.cn"))
+        view.loadHTMLString(OAHTML.wrap(html), baseURL: URL(string: "https://oa.gxu.edu.cn"))
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {}
-
-    static func wrapped(_ body: String) -> String { OAHTML.wrap(body) }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {

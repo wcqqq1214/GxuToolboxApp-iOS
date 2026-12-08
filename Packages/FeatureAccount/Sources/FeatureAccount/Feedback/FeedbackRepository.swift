@@ -2,7 +2,6 @@ import Foundation
 import GxuAuth
 import GxuFoundation
 import GxuNetworking
-import UIKit
 
 public struct FeedbackItem: Decodable, Identifiable, Hashable, Sendable {
     public let id: Int
@@ -14,28 +13,14 @@ public struct FeedbackItem: Decodable, Identifiable, Hashable, Sendable {
     public let adminNote: String?
     public let createdAt: String
     public let updatedAt: String
-    public let createdDate: Date?
 
     private enum CodingKeys: String, CodingKey {
         case id, type, feature, content, status, adminNote, createdAt, updatedAt
         case maskedStudentId = "userId"
     }
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(Int.self, forKey: .id)
-        maskedStudentId = try c.decodeIfPresent(String.self, forKey: .maskedStudentId)
-        type = try c.decode(String.self, forKey: .type)
-        feature = try c.decode(String.self, forKey: .feature)
-        content = try c.decode(String.self, forKey: .content)
-        status = try c.decode(String.self, forKey: .status)
-        adminNote = try c.decodeIfPresent(String.self, forKey: .adminNote)
-        createdAt = try c.decode(String.self, forKey: .createdAt)
-        updatedAt = try c.decode(String.self, forKey: .updatedAt)
-        createdDate = Self.parse(createdAt)
-    }
-
     public var isReplied: Bool { adminNote?.isEmpty == false }
+    public var createdDate: Date? { Self.parse(createdAt) }
 
     private static let fractionalISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let plainISO = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
@@ -81,35 +66,19 @@ public struct FeedbackDraft: Codable, Sendable, Equatable {
     }
 }
 
-private struct SubmitBody: Encodable, Sendable {
-    let userId: String
-    let type: String
-    let feature: String
-    let content: String
-    let contactType: String
-    let contact: String
-    let deviceModel: String
-    let appVersion: String
-}
 private struct SubmitResult: Decodable, Sendable { let id: Int }
 
 public struct FeedbackPage: Decodable, Sendable {
     public let items: [FeedbackItem]
     public let totalPages: Int
+
     private enum Keys: String, CodingKey { case list, meta }
-    private enum MetaKeys: String, CodingKey { case totalPages }
-    private struct Skip: Decodable {}
+    private struct Meta: Decodable { let totalPages: Int? }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
-        var array = try container.nestedUnkeyedContainer(forKey: .list)
-        var items: [FeedbackItem] = []
-        while !array.isAtEnd {
-            if let item = try? array.decode(FeedbackItem.self) { items.append(item) } else { _ = try? array.decode(Skip.self) }
-        }
-        self.items = items
-        let meta = try? container.nestedContainer(keyedBy: MetaKeys.self, forKey: .meta)
-        totalPages = (try? meta?.decodeIfPresent(Int.self, forKey: .totalPages)) ?? 0
+        items = try container.decode(LossyArray<FeedbackItem>.self, forKey: .list).elements
+        totalPages = (try? container.decodeIfPresent(Meta.self, forKey: .meta))?.totalPages ?? 0
     }
 }
 
@@ -123,31 +92,33 @@ public struct FeedbackRepository: Sendable {
 
     @discardableResult
     public func submit(_ draft: FeedbackDraft, studentId: String) async throws -> Int {
-        let body = SubmitBody(
-            userId: studentId, type: draft.type, feature: draft.feature,
-            content: draft.content.trimmingCharacters(in: .whitespacesAndNewlines),
-            contactType: draft.contactType, contact: draft.contact.trimmingCharacters(in: .whitespacesAndNewlines),
-            deviceModel: DeviceInfo.model, appVersion: AnalyticsTracker.appVersion
-        )
+        let body = [
+            "userId": studentId,
+            "type": draft.type,
+            "feature": draft.feature,
+            "content": draft.content.trimmingCharacters(in: .whitespacesAndNewlines),
+            "contactType": draft.contactType,
+            "contact": draft.contact.trimmingCharacters(in: .whitespacesAndNewlines),
+            "deviceModel": Self.deviceModel,
+            "appVersion": AnalyticsTracker.appVersion,
+        ]
         return try await backend.postData("/feedback", body: body, auth: nil, as: SubmitResult.self).id
     }
 
     public func myList(studentId: String, page: Int) async throws -> FeedbackPage {
         let encoded = studentId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        return try await backend.getData(
-            "/feedback/mine/\(encoded)", query: ["page": String(page), "pageSize": String(Self.pageSize)], auth: nil, as: FeedbackPage.self
-        )
+        return try await list("/feedback/mine/\(encoded)", page: page)
     }
 
     public func publicList(page: Int) async throws -> FeedbackPage {
-        try await backend.getData(
-            "/feedback/public", query: ["page": String(page), "pageSize": String(Self.pageSize)], auth: nil, as: FeedbackPage.self
-        )
+        try await list("/feedback/public", page: page)
     }
-}
 
-enum DeviceInfo {
-    static var model: String {
+    private func list(_ path: String, page: Int) async throws -> FeedbackPage {
+        try await backend.getData(path, query: ["page": String(page), "pageSize": String(Self.pageSize)], auth: nil, as: FeedbackPage.self)
+    }
+
+    private static var deviceModel: String {
         if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return simulated }
         var info = utsname()
         uname(&info)

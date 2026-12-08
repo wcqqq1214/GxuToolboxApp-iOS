@@ -47,8 +47,11 @@ public struct OAFilesAPI: Sendable {
     public func list(page: Int, typeId: Int, keyword: String) async throws -> OAFilePage {
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         if !keyword.isEmpty { return try await search(keyword: keyword, page: page) }
-        var body: [String: Any] = ["page": page, "pageSize": Self.pageSize, "keyword": "", "selectedDepartmentId": NSNull(), "keywordType": "title"]
-        body["fileTypeId"] = typeId == 0 ? NSNull() : typeId
+        let body: [String: Any] = [
+            "page": page, "pageSize": Self.pageSize, "keyword": "",
+            "selectedDepartmentId": NSNull(), "keywordType": "title",
+            "fileTypeId": typeId == 0 ? NSNull() : typeId,
+        ]
         let data = try await session.json("POST", path: "/wenjian/page", body: try JSONSerialization.data(withJSONObject: body))
         return try Self.parseList(data)
     }
@@ -67,18 +70,19 @@ public struct OAFilesAPI: Sendable {
     }
 
     public func recordRead(id: Int) async throws {
-        _ = try await session.json("POST", path: "/wenjian/record-read", body: JSONSerialization.data(withJSONObject: ["fileId": id]))
+        _ = try await session.json("POST", path: "/wenjian/record-read", body: try GxuJSON.encode(["fileId": id]))
     }
 
     public func localFile(for url: URL, preferredExtension: String? = nil) async throws -> URL {
         try await session.download(url, preferredExtension: preferredExtension)
     }
 
-
     private static func string(_ dict: [String: Any], _ key: String) -> String {
-        if let value = dict[key] as? String { return value }
-        if let value = dict[key] as? NSNumber { return value.stringValue }
-        return ""
+        (dict[key] as? String) ?? (dict[key] as? NSNumber)?.stringValue ?? ""
+    }
+
+    private static func itemID(_ dict: [String: Any]) -> Int? {
+        (dict["id"] as? Int) ?? Int(string(dict, "id"))
     }
 
     private static func day(_ text: String) -> String { String(text.prefix(10)) }
@@ -90,37 +94,32 @@ public struct OAFilesAPI: Sendable {
         throw GxuError.decoding("OA 响应格式不符")
     }
 
-    static func parseList(_ data: Data) throws -> OAFilePage {
+    private static func parsePage(_ data: Data, titleKey: String, deptKey: String, dateKey: String, readKey: String?) throws -> OAFilePage {
         let result = try object(data)
         let items = result["items"] as? [[String: Any]] ?? []
         let rows = items.compactMap { item -> OAFileRow? in
-            guard let id = (item["id"] as? Int) ?? Int(string(item, "id")) else { return nil }
+            guard let id = itemID(item) else { return nil }
             return OAFileRow(
-                id: id, title: string(item, "fileName"), fileNum: string(item, "fileNum"), typeName: string(item, "typeName"),
-                department: string(item, "deptName"), date: day(string(item, "showTime")),
-                isUrgent: item["isUrgent"] as? Bool ?? false, isRead: item["isRead"] as? Bool ?? true
+                id: id, title: string(item, titleKey), fileNum: string(item, "fileNum"), typeName: string(item, "typeName"),
+                department: string(item, deptKey), date: day(string(item, dateKey)),
+                isUrgent: item["isUrgent"] as? Bool ?? false,
+                isRead: readKey.flatMap { item[$0] as? Bool } ?? true
             )
         }
         return OAFilePage(rows: rows, hasNext: result["hasNextPage"] as? Bool ?? false)
     }
 
+    static func parseList(_ data: Data) throws -> OAFilePage {
+        try parsePage(data, titleKey: "fileName", deptKey: "deptName", dateKey: "showTime", readKey: "isRead")
+    }
+
     static func parseSearch(_ data: Data) throws -> OAFilePage {
-        let result = try object(data)
-        let items = result["items"] as? [[String: Any]] ?? []
-        let rows = items.compactMap { item -> OAFileRow? in
-            guard let id = (item["id"] as? Int) ?? Int(string(item, "id")) else { return nil }
-            return OAFileRow(
-                id: id, title: string(item, "title"), fileNum: string(item, "fileNum"), typeName: string(item, "typeName"),
-                department: string(item, "department"), date: day(string(item, "docTime")),
-                isUrgent: item["isUrgent"] as? Bool ?? false, isRead: true
-            )
-        }
-        return OAFilePage(rows: rows, hasNext: result["hasNextPage"] as? Bool ?? false)
+        try parsePage(data, titleKey: "title", deptKey: "department", dateKey: "docTime", readKey: nil)
     }
 
     static func parseDetail(_ data: Data) throws -> OAFileDetail {
         let item = try object(data)
-        guard let id = (item["id"] as? Int) ?? Int(string(item, "id")) else { throw GxuError.decoding("OA 文件详情缺少 id") }
+        guard let id = itemID(item) else { throw GxuError.decoding("OA 文件详情缺少 id") }
         func url(_ key: String) -> URL? {
             let text = string(item, key)
             return text.isEmpty ? nil : URL(string: text)

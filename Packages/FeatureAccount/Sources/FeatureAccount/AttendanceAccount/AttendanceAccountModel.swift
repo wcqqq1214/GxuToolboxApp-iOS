@@ -47,10 +47,8 @@ final class AttendanceAccountModel {
             if captchaImage == nil { errorMessage = "验证码图片无法显示，请点击刷新" }
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            errorMessage = error.userMessage
         } catch {
-            errorMessage = "获取验证码失败"
+            errorMessage = error.gxuUserMessage
         }
     }
 
@@ -65,11 +63,8 @@ final class AttendanceAccountModel {
             captchaCode = ""
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            errorMessage = error.userMessage
-            await loadCaptcha()
         } catch {
-            errorMessage = "登录失败，请稍后重试"
+            errorMessage = error.gxuUserMessage
             await loadCaptcha()
         }
     }

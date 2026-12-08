@@ -28,7 +28,7 @@ public struct JwAccountView: View {
                 }
                 if model.system == .jw { undergraduateTip }
             }
-            .navigationTitle(model.title)
+            .navigationTitle(model.copy.title)
             .navigationBarTitleDisplayMode(.inline)
             .task { model.prefillUsernameIfNeeded() }
             .onChange(of: model.needsRelogin) { model.prefillUsernameIfNeeded() }
@@ -51,9 +51,9 @@ public struct JwAccountView: View {
 
         @ViewBuilder private var signedInSection: some View {
             Section {
-                LabeledContent(model.usernameLabel, value: model.studentId ?? "")
+                LabeledContent(model.copy.label, value: model.studentId ?? "")
             } footer: {
-                Text(model.footer)
+                Text(model.copy.footer)
             }
             Section {
                 Button("退出登录", role: .destructive) { Task { await model.logout() } }
@@ -62,7 +62,7 @@ public struct JwAccountView: View {
 
         @ViewBuilder private var loginSection: some View {
             Section {
-                TextField(model.usernamePrompt, text: $model.username)
+                TextField(model.copy.user, text: $model.username)
                     .textContentType(.username)
                     .keyboardType(model.system == .jw ? .numberPad : .asciiCapable)
                     .textInputAutocapitalization(.never)
@@ -70,7 +70,7 @@ public struct JwAccountView: View {
                     .focused($focus, equals: .username)
                     .submitLabel(.next)
                     .onSubmit { focus = .password }
-                SecureField(model.passwordPrompt, text: $model.password)
+                SecureField(model.copy.pass, text: $model.password)
                     .textContentType(.password)
                     .focused($focus, equals: .password)
                     .submitLabel(.go)
@@ -78,22 +78,16 @@ public struct JwAccountView: View {
             } header: {
                 if model.needsRelogin { Text("需要重新登录：服务器拒绝了保存的账号或密码") }
             } footer: {
-                Text(model.footer)
+                Text(model.copy.footer)
                 if let message = model.errorMessage {
                     Text(message).foregroundStyle(.red)
                 }
             }
             Section {
-                Button {
+                AsyncSubmitButton(title: "登录", isWorking: model.isWorking, disabled: !model.canSubmit) {
                     focus = nil
-                    Task { await model.submit() }
-                } label: {
-                    HStack {
-                        Text("登录")
-                        if model.isWorking { Spacer(); ProgressView() }
-                    }
+                    await model.submit()
                 }
-                .disabled(!model.canSubmit)
             }
         }
     }

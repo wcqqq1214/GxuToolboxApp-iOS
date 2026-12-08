@@ -3,9 +3,49 @@ import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
-struct WebPopup: Identifiable, Hashable {
-    let id = UUID()
-    let url: URL
+@MainActor
+final class WebSession {
+    let dataStore: WKWebsiteDataStore
+
+    init(isolated: Bool) {
+        dataStore = isolated ? .nonPersistent() : .default()
+    }
+}
+
+enum WebPageFailure: Equatable {
+    case loginRequired
+    case unexpectedPage
+    case http(Int)
+    case network(String)
+
+    var title: String {
+        self == .loginRequired ? "教务登录已失效" : "无法打开教务课表"
+    }
+
+    var message: String {
+        switch self {
+        case .loginRequired:
+            "请重新连接教务系统；如果仍失败，请到账号设置重新登录。个人课表仍可从本地导出。"
+        case .unexpectedPage:
+            "教务网站未返回课表页面，可能发生了登录跳转。请重试，或在 Safari 中查看。"
+        case .http(let status):
+            "教务网站返回 HTTP \(status)，请稍后重试。个人课表仍可从本地导出。"
+        case .network(let message):
+            "网页加载失败：\(message)"
+        }
+    }
+
+    static func httpStatus(_ status: Int) -> Self? {
+        if status == 401 { return .loginRequired }
+        return status >= 400 ? .http(status) : nil
+    }
+
+    static func completedPage(_ url: URL, expected: URL) -> Self? {
+        let path = url.path.lowercased()
+        if path.contains("login") || path.contains("sso") { return .loginRequired }
+        guard url.scheme == "https", url.host == expected.host, url.path == expected.path else { return .unexpectedPage }
+        return nil
+    }
 }
 
 public struct WebViewScreen: View {
@@ -18,7 +58,7 @@ public struct WebViewScreen: View {
     @State private var session: WebSession
     @State private var pageTitle: String?
     @State private var progress = 0.0
-    @State private var popup: WebPopup?
+    @State private var popupURL: URL?
     @State private var reloadToken = 0
     @State private var loadedPage: WKWebView?
     @State private var html: HTMLDocument?
@@ -43,81 +83,80 @@ public struct WebViewScreen: View {
     }
 
     public var body: some View {
-        WebContainer(url: url, cookies: cookies, dataStore: session.dataStore, reloadsOriginalURL: allowsHTMLExport, reloadToken: reloadToken, pageTitle: $pageTitle, progress: $progress,
-                     onPageLoaded: allowsHTMLExport ? { loadedPage = $0; pageError = nil } : nil,
-                     onPageFailure: allowsHTMLExport ? { loadedPage = nil; pageError = $0 } : nil) { popup = WebPopup(url: $0) }
-            .overlay(alignment: .top) {
-                if pageError == nil, progress < 1 { ProgressView(value: progress).progressViewStyle(.linear) }
-            }
-            .overlay {
-                if let pageError {
-                    ContentUnavailableView {
-                        Label(pageError.title, systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(pageError.message)
-                    } actions: {
-                        if pageError == .loginRequired, let onSessionExpired {
-                            Button("重新连接教务系统", action: onSessionExpired)
-                        } else {
-                            Button("重试") { reloadToken += 1 }
-                        }
+        WebContainer(
+            url: url, cookies: cookies, dataStore: session.dataStore,
+            reloadsOriginalURL: allowsHTMLExport, reloadToken: reloadToken,
+            pageTitle: $pageTitle, progress: $progress,
+            onPageLoaded: allowsHTMLExport ? { loadedPage = $0; pageError = nil } : nil,
+            onPageFailure: allowsHTMLExport ? { loadedPage = nil; pageError = $0 } : nil
+        ) { popupURL = $0 }
+        .overlay(alignment: .top) {
+            if pageError == nil, progress < 1 { ProgressView(value: progress).progressViewStyle(.linear) }
+        }
+        .overlay {
+            if let pageError {
+                ContentUnavailableView {
+                    Label(pageError.title, systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(pageError.message)
+                } actions: {
+                    if pageError == .loginRequired, let onSessionExpired {
+                        Button("重新连接教务系统", action: onSessionExpired)
+                    } else {
+                        Button("重试") { reloadToken += 1 }
                     }
-                    .background(.background)
                 }
+                .background(.background)
             }
-            .safeAreaInset(edge: .bottom) {
-                if allowsHTMLExport {
-                    Button(isExporting ? "正在保存…" : "保存课表网页", systemImage: "square.and.arrow.up") {
-                        Task { await exportHTML() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(loadedPage == nil || isExporting)
-                    .padding(8)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if allowsHTMLExport {
+                Button(isExporting ? "正在保存…" : "保存课表网页", systemImage: "square.and.arrow.up") {
+                    Task { await exportHTML() }
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(loadedPage == nil || isExporting)
+                .padding(8)
             }
-            .fileExporter(isPresented: $showsFileExporter, document: html, contentType: .html, defaultFilename: "export_schedule") {
-                if case .failure = $0 { exportError = true }
+        }
+        .fileExporter(isPresented: $showsFileExporter, document: html, contentType: .html, defaultFilename: "export_schedule") {
+            if case .failure = $0 { exportError = true }
+        }
+        .alert("课表导出失败", isPresented: $exportError) { Button("好", role: .cancel) {} }
+        .navigationTitle(title ?? pageTitle ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu {
+                Button("刷新", systemImage: "arrow.clockwise") { reloadToken += 1 }
+                Button("在 Safari 中打开", systemImage: "safari") { openURL(url) }
+            } label: {
+                Label("更多", systemImage: "ellipsis.circle")
             }
-            .alert("课表导出失败", isPresented: $exportError) { Button("好", role: .cancel) {} }
-            .navigationTitle(title ?? pageTitle ?? "")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Menu {
-                    Button("刷新", systemImage: "arrow.clockwise") { reloadToken += 1 }
-                    Button("在 Safari 中打开", systemImage: "safari") { openURL(url) }
-                } label: {
-                    Label("更多", systemImage: "ellipsis.circle")
-                }
-            }
-            .navigationDestination(item: $popup) { WebViewScreen(url: $0.url, cookies: [], session: session) }
+        }
+        .navigationDestination(item: $popupURL) { WebViewScreen(url: $0, cookies: [], session: session) }
     }
 
     private func exportHTML() async {
         guard let page = loadedPage, !isExporting else { return }
         isExporting = true
         defer { isExporting = false }
-        do {
-            let script = """
-            (() => {
-                const root = document.documentElement.cloneNode(true);
-                root.querySelectorAll('script').forEach(script => script.remove());
-                root.querySelectorAll('input[type="password"], input[type="hidden"]').forEach(input => input.remove());
-                const base = document.createElement('base');
-                base.href = document.baseURI;
-                if (!root.querySelector('base')) root.querySelector('head')?.prepend(base);
-                return '<!doctype html>\\n' + root.outerHTML;
-            })()
-            """
-            guard let text = try await page.evaluateJavaScript(script) as? String,
-                  loadedPage === page, !page.isLoading, !text.isEmpty else {
-                exportError = true
-                return
-            }
-            html = HTMLDocument(data: Data(text.utf8))
-            showsFileExporter = true
-        } catch {
+        let script = """
+        (() => {
+            const root = document.documentElement.cloneNode(true);
+            root.querySelectorAll('script, input[type="password"], input[type="hidden"]').forEach(el => el.remove());
+            const base = document.createElement('base');
+            base.href = document.baseURI;
+            if (!root.querySelector('base')) root.querySelector('head')?.prepend(base);
+            return '<!doctype html>\\n' + root.outerHTML;
+        })()
+        """
+        guard let text = try? await page.evaluateJavaScript(script) as? String,
+              loadedPage === page, !page.isLoading, !text.isEmpty else {
             exportError = true
+            return
         }
+        html = HTMLDocument(data: Data(text.utf8))
+        showsFileExporter = true
     }
 }
 
@@ -170,10 +209,9 @@ private struct WebContainer: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
-        if context.coordinator.lastReloadToken != reloadToken {
-            context.coordinator.lastReloadToken = reloadToken
-            if reloadsOriginalURL || webView.url == nil { webView.load(URLRequest(url: url)) } else { webView.reload() }
-        }
+        guard context.coordinator.lastReloadToken != reloadToken else { return }
+        context.coordinator.lastReloadToken = reloadToken
+        if reloadsOriginalURL || webView.url == nil { webView.load(URLRequest(url: url)) } else { webView.reload() }
     }
 
     @MainActor
@@ -242,13 +280,11 @@ private struct WebContainer: UIViewRepresentable {
             return nil
         }
 
-        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-                     initiatedByFrame frame: WKFrameInfo) async {
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
             _ = await present(message: message, confirmable: false)
         }
 
-        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-                     initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
             await present(message: message, confirmable: true)
         }
 

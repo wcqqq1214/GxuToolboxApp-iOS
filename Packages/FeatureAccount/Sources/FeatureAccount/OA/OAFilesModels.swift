@@ -3,6 +3,11 @@ import GxuAuth
 import GxuFoundation
 import Observation
 
+struct OAFileReadReceipt: Equatable, Sendable {
+    let account: String
+    let fileID: Int
+}
+
 @MainActor @Observable
 final class OAFilesModel {
     private(set) var rows: [OAFileRow] = []
@@ -53,9 +58,8 @@ final class OAFilesModel {
     }
 
     func loadMoreIfNeeded(current row: OAFileRow) async {
-        guard account == services.accounts.savedUsername(.oa) else { await reload(); return }
-        guard hasMore, !isLoading, row.id == rows.last?.id, let oa = services.accounts.oa else { return }
-        await load(OAFilesAPI(session: oa), reset: false)
+        guard row.id == rows.last?.id || account != services.accounts.savedUsername(.oa) else { return }
+        await loadMore()
     }
 
     func loadMore() async {
@@ -72,37 +76,24 @@ final class OAFilesModel {
         do {
             let result = try await api.list(page: page, typeId: typeId, keyword: keyword)
             guard requestRevision == listRevision, requestAccount == services.accounts.savedUsername(.oa) else { return }
-            let readSet = requestAccount.flatMap { readIDs[$0] }
-            if reset {
-                var fresh = result.rows
-                if let readSet, !readSet.isEmpty {
-                    for index in fresh.indices where readSet.contains(fresh[index].id) {
-                        fresh[index].isRead = true
-                    }
+            let readSet = requestAccount.flatMap { readIDs[$0] } ?? []
+            var seen = Set(reset ? [] : rows.map(\.id))
+            var incoming = reset ? result.rows : result.rows.filter { seen.insert($0.id).inserted }
+            if !readSet.isEmpty {
+                for index in incoming.indices where readSet.contains(incoming[index].id) {
+                    incoming[index].isRead = true
                 }
-                rows = fresh
-            } else {
-                var seen = Set(rows.map(\.id))
-                var added = result.rows.filter { seen.insert($0.id).inserted }
-                if let readSet, !readSet.isEmpty {
-                    for index in added.indices where readSet.contains(added[index].id) {
-                        added[index].isRead = true
-                    }
-                }
-                rows.append(contentsOf: added)
             }
+            if reset { rows = incoming } else { rows.append(contentsOf: incoming) }
             hasMore = result.hasNext
             page += 1
             error = nil
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            guard requestRevision == listRevision, requestAccount == services.accounts.savedUsername(.oa) else { return }
-            if reset { rows = [] }
-            self.error = error
         } catch {
             guard requestRevision == listRevision, requestAccount == services.accounts.savedUsername(.oa) else { return }
-            self.error = .network("加载失败")
+            if reset, error is GxuError { rows = [] }
+            self.error = error.gxuError
         }
     }
 }
@@ -144,30 +135,33 @@ final class OAFileDetailModel {
         self.services = services
     }
 
+    private var isSameAccount: Bool { account != nil && account == services.accounts.savedUsername(.oa) }
+
     func load() async {
-        guard account != nil, account == services.accounts.savedUsername(.oa) else { error = .notLoggedIn(.oa); isLoading = false; return }
-        guard let oa = services.accounts.oa else { error = .notLoggedIn(.oa); isLoading = false; return }
+        guard isSameAccount, let oa = services.accounts.oa else {
+            error = .notLoggedIn(.oa)
+            isLoading = false
+            return
+        }
         isLoading = true
         defer { isLoading = false }
         do {
             let detail = try await OAFilesAPI(session: oa).detail(id: row.id)
             let token = try await oa.documentViewerToken()
-            guard account == services.accounts.savedUsername(.oa) else { return }
+            guard isSameAccount else { return }
             self.detail = detail
             viewerToken = token
             error = nil
             await Task { await self.recordRead() }.value
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            self.error = error
         } catch {
-            self.error = .network("加载失败")
+            self.error = error.gxuError
         }
     }
 
     func recordRead() async {
-        guard let account, account == services.accounts.savedUsername(.oa) else {
+        guard let account, isSameAccount else {
             readError = "账号已切换，请返回列表重新打开文件。"
             return
         }
@@ -177,7 +171,7 @@ final class OAFileDetailModel {
         defer { isRecordingRead = false }
         do {
             try await OAFilesAPI(session: oa).recordRead(id: row.id)
-            guard account == services.accounts.savedUsername(.oa) else { return }
+            guard isSameAccount else { return }
             let receipt = OAFileReadReceipt(account: account, fileID: row.id)
             readReceipt = receipt
             onRead(receipt)
@@ -197,10 +191,8 @@ final class OAFileDetailModel {
             previewURL = try await OAFilesAPI(session: oa).localFile(for: url, preferredExtension: preferredExtension)
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            previewError = error.userMessage
         } catch {
-            previewError = "文件下载失败"
+            previewError = error.gxuUserMessage
         }
     }
 }

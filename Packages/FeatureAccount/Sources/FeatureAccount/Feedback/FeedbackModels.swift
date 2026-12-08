@@ -1,8 +1,8 @@
 import Foundation
 import GxuAuth
 import GxuFoundation
-import Observation
 import GxuStorage
+import Observation
 
 @MainActor @Observable
 final class FeedbackFormModel {
@@ -60,12 +60,9 @@ final class FeedbackFormModel {
             }
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            guard services.accounts.jwSessionID == session else { return }
-            errorMessage = "提交失败：" + error.userMessage
         } catch {
             guard services.accounts.jwSessionID == session else { return }
-            errorMessage = "提交失败，请稍后重试"
+            errorMessage = "提交失败：" + error.gxuUserMessage
         }
     }
 }
@@ -101,10 +98,9 @@ final class FeedbackListModel {
         loadedStudentId = accountID
         error = nil
         page = 1
-        hasMore = true
+        hasMore = !needsLogin
         if needsLogin {
             items = []
-            hasMore = false
             isLoading = false
             return
         }
@@ -112,8 +108,8 @@ final class FeedbackListModel {
     }
 
     func loadMoreIfNeeded(current item: FeedbackItem) async {
-        guard hasMore, !isLoading, item.id == items.last?.id else { return }
-        await load(reset: false)
+        guard item.id == items.last?.id else { return }
+        await loadMore()
     }
 
     func loadMore() async {
@@ -129,31 +125,26 @@ final class FeedbackListModel {
         defer { if requestRevision == listRevision { isLoading = false } }
         do {
             let repository = FeedbackRepository(backend: services.backend)
-            let fetched: FeedbackPage
-            if mine, let studentId {
-                fetched = try await repository.myList(studentId: studentId, page: page)
+            let fetched = if mine, let studentId {
+                try await repository.myList(studentId: studentId, page: page)
             } else {
-                fetched = try await repository.publicList(page: page)
+                try await repository.publicList(page: page)
             }
             guard requestRevision == listRevision, studentId == accountID else { return }
             if reset {
                 items = fetched.items
             } else {
                 var seen = Set(items.map(\.id))
-                let appended = fetched.items.filter { seen.insert($0.id).inserted }
-                items.append(contentsOf: appended)
+                items.append(contentsOf: fetched.items.filter { seen.insert($0.id).inserted })
             }
             hasMore = page < fetched.totalPages
             page += 1
             error = nil
         } catch is CancellationError {
             return
-        } catch let error as GxuError {
-            guard requestRevision == listRevision, studentId == accountID else { return }
-            self.error = error
         } catch {
             guard requestRevision == listRevision, studentId == accountID else { return }
-            self.error = .network("加载失败")
+            self.error = error.gxuError
         }
     }
 }

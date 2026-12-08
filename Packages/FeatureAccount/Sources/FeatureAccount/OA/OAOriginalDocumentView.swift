@@ -1,3 +1,4 @@
+import GxuFoundation
 import SwiftUI
 import WebKit
 
@@ -64,9 +65,8 @@ struct OAOriginalDocumentView: UIViewRepresentable {
     }
 
     private static func script(token: String) -> String {
-        let encoder = JSONEncoder()
-        let tokenJSON = String(decoding: try! encoder.encode(token), as: UTF8.self)
-        let cssJSON = String(decoding: try! encoder.encode(contentCSS), as: UTF8.self)
+        let tokenJSON = String(decoding: try! GxuJSON.encode(token), as: UTF8.self)
+        let cssJSON = String(decoding: try! GxuJSON.encode(contentCSS), as: UTF8.self)
         return """
         if (location.origin === "https://oa.gxu.edu.cn") {
             try { localStorage.setItem("admin.net:access-token", JSON.stringify(\(tokenJSON))); } catch (_) {}
@@ -80,66 +80,25 @@ struct OAOriginalDocumentView: UIViewRepresentable {
     }
 
     private static let contentCSS = """
-    .layout-header,
-    .layout-aside,
-    .layout-aside-mobile,
-    .layout-aside-mobile-mode,
-    .layout-columns-aside,
-    .layout-navbars-tagsview,
-    .layout-navbars-breadcrumb-index,
-    .layout-breadcrumb-seting,
-    .layout-backtop-header-fixed,
-    .wenjian-detail-container .action-bar {
+    .layout-header, .layout-aside, .layout-aside-mobile, .layout-aside-mobile-mode,
+    .layout-columns-aside, .layout-navbars-tagsview, .layout-navbars-breadcrumb-index,
+    .layout-breadcrumb-seting, .layout-backtop-header-fixed, .wenjian-detail-container .action-bar {
         display: none !important;
     }
-
     html, body, #app, .layout-container, .layout-columns-warp, .layout-main,
     .layout-main-scroll, .layout-main-scroll .el-scrollbar__wrap,
     .layout-main-scroll .el-scrollbar__view, .layout-parent {
-        height: auto !important;
-        min-height: 100vh !important;
-        overflow: visible !important;
-        background: #fff !important;
+        height: auto !important; min-height: 100vh !important; overflow: visible !important; background: #fff !important;
     }
-
     .layout-padding, .layout-padding-view, .layout-padding-auto {
-        position: static !important;
-        height: auto !important;
-        padding: 0 !important;
-        margin: 0 !important;
-        overflow: visible !important;
-        border: none !important;
-        border-radius: 0 !important;
+        position: static !important; height: auto !important; padding: 0 !important; margin: 0 !important;
+        overflow: visible !important; border: none !important; border-radius: 0 !important;
     }
-
-    .layout-container .layout-main .layout-main-scroll .layout-parent {
-        padding: 0 !important;
+    .layout-container .layout-main .layout-main-scroll .layout-parent { padding: 0 !important; }
+    .wenjian-detail-page, .wenjian-detail-container, .file-body-content, .html-content-wrapper {
+        width: 100% !important; height: auto !important; min-height: 0 !important; padding: 0 !important; overflow: visible !important;
     }
-
-    .wenjian-detail-page, .wenjian-detail-container {
-        width: 100% !important;
-        max-width: none !important;
-        height: auto !important;
-        min-height: 0 !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        overflow: visible !important;
-        background: #fff !important;
-    }
-
-    .file-body-content, .html-content-wrapper {
-        width: 100% !important;
-        height: auto !important;
-        min-height: 0 !important;
-        padding: 0 !important;
-        overflow: visible !important;
-    }
-
-    .html-content-wrapper .html-content-inner {
-        width: 100% !important;
-        min-width: 0 !important;
-        max-width: 100% !important;
-        margin: 0 auto !important;
-    }
+    .wenjian-detail-page, .wenjian-detail-container { max-width: none !important; margin: 0 !important; background: #fff !important; }
+    .html-content-wrapper .html-content-inner { width: 100% !important; min-width: 0 !important; max-width: 100% !important; margin: 0 auto !important; }
     """
 }

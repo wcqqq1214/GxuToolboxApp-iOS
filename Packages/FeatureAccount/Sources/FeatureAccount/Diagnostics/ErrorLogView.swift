@@ -44,9 +44,7 @@ public struct ErrorLogView: View {
             Button("清除", role: .destructive) {
                 text = ""
                 chunks = []
-                Task.detached(priority: .userInitiated) { [log] in
-                    log.clear()
-                }
+                Task.detached(priority: .userInitiated) { [log] in log.clear() }
             }
         }
         .task { await reload() }
@@ -67,14 +65,8 @@ public struct ErrorLogView: View {
     private nonisolated static func splitChunks(_ content: String, linesPerChunk: Int = 50) -> [String] {
         guard !content.isEmpty else { return [] }
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
-        var result: [String] = []
-        result.reserveCapacity((lines.count + linesPerChunk - 1) / linesPerChunk)
-        var index = 0
-        while index < lines.count {
-            let end = min(index + linesPerChunk, lines.count)
-            result.append(lines[index..<end].joined(separator: "\n"))
-            index = end
+        return stride(from: 0, to: lines.count, by: linesPerChunk).map {
+            lines[$0..<min($0 + linesPerChunk, lines.count)].joined(separator: "\n")
         }
-        return result
     }
 }

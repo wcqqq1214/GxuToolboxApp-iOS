@@ -21,14 +21,8 @@ public struct FeedbackView: View {
         var body: some View {
             Form {
                 Section("类别") {
-                    Picker("反馈类型", selection: $model.draft.type) {
-                        Text("请选择").tag("")
-                        ForEach(FeedbackOptions.types, id: \.value) { Text($0.label).tag($0.value) }
-                    }
-                    Picker("问题模块", selection: $model.draft.feature) {
-                        Text("请选择").tag("")
-                        ForEach(FeedbackOptions.features, id: \.value) { Text($0.label).tag($0.value) }
-                    }
+                    optionPicker("反馈类型", selection: $model.draft.type, options: FeedbackOptions.types)
+                    optionPicker("问题模块", selection: $model.draft.feature, options: FeedbackOptions.features)
                 }
                 Section {
                     TextEditor(text: $model.draft.content)
@@ -40,10 +34,7 @@ public struct FeedbackView: View {
                     Text("至少 \(FeedbackOptions.minContentLength) 个字。草稿仅保存在本机，按账号分别保留，提交成功后清除。")
                 }
                 Section {
-                    Picker("联系方式", selection: $model.draft.contactType) {
-                        Text("请选择").tag("")
-                        ForEach(FeedbackOptions.contactTypes, id: \.value) { Text($0.label).tag($0.value) }
-                    }
+                    optionPicker("联系方式", selection: $model.draft.contactType, options: FeedbackOptions.contactTypes)
                     TextField("QQ号 / 微信号 / 邮箱", text: $model.draft.contact)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -53,15 +44,13 @@ public struct FeedbackView: View {
                     if let message = model.errorMessage { Text(message).foregroundStyle(.red) }
                 }
                 Section {
-                    Button {
-                        Task { await model.submit() }
-                    } label: {
-                        HStack {
-                            Text(model.isSubmitting ? "正在提交" : "提交")
-                            if model.isSubmitting { Spacer(); ProgressView() }
-                        }
+                    AsyncSubmitButton(
+                        title: model.isSubmitting ? "正在提交" : "提交",
+                        isWorking: model.isSubmitting,
+                        disabled: !model.canSubmit
+                    ) {
+                        await model.submit()
                     }
-                    .disabled(!model.canSubmit)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -82,6 +71,13 @@ public struct FeedbackView: View {
                 Button("完成", role: .cancel) { model.submittedID = nil }
             } message: {
                 Text("感谢反馈，可以在「我的反馈」里查看处理状态和回复。")
+            }
+        }
+
+        private func optionPicker(_ title: String, selection: Binding<String>, options: [(label: String, value: String)]) -> some View {
+            Picker(title, selection: selection) {
+                Text("请选择").tag("")
+                ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
             }
         }
     }
@@ -105,8 +101,8 @@ public struct FeedbackListView: View {
                     GxuErrorView(error.userMessage) { Task { await model.reload() } }
                 }
                 if model.hasMore && !model.items.isEmpty && model.error == nil {
-                    HStack { Spacer(); ProgressView(); Spacer() }
-                        .listRowBackground(Color.clear)
+                    ProgressView().frame(maxWidth: .infinity)
+                        .gxuClearListRow()
                         .task { await model.loadMore() }
                 }
             }
@@ -136,13 +132,14 @@ public struct FeedbackListView: View {
     private struct Row: View {
         let item: FeedbackItem
         var body: some View {
+            let color: Color = item.isReplied ? .green : .orange
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(item.isReplied ? "已回复" : "待回复")
                         .font(.caption.bold())
                         .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(item.isReplied ? Color.green.opacity(0.18) : Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(item.isReplied ? Color.green : Color.orange)
+                        .background(color.opacity(0.18), in: Capsule())
+                        .foregroundStyle(color)
                     Text("\(FeedbackOptions.typeLabel(item.type)) · \(FeedbackOptions.featureLabel(item.feature))")
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer()

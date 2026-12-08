@@ -1,4 +1,5 @@
 import Foundation
+import GxuFoundation
 import SwiftUI
 
 public struct AppUpdate: Sendable, Equatable, Identifiable {
@@ -17,6 +18,16 @@ public enum VersionCheck {
         let versionCode: Int
         let desc: String?
         let ori: [String: String]?
+
+        var appUpdate: AppUpdate? {
+            guard let link = ori?["appStore"] ?? ori?["testFlight"],
+                  let url = URL(string: link), url.scheme == "https" else { return nil }
+            return AppUpdate(versionName: versionName, versionCode: versionCode, notes: desc ?? "", url: url)
+        }
+    }
+
+    private struct Envelope: Decodable {
+        let ios: LossyArray<Entry>?
     }
 
     public static var currentBuild: Int {
@@ -24,39 +35,14 @@ public enum VersionCheck {
     }
 
     public static func newestUpdate(in data: Data, currentBuild: Int) -> AppUpdate? {
-        let entries = entries(in: data)
-        guard let newest = entries.filter({ $0.versionCode > currentBuild }).max(by: { $0.versionCode < $1.versionCode }),
-              let link = newest.ori?["appStore"] ?? newest.ori?["testFlight"], let url = URL(string: link),
-              url.scheme == "https" else { return nil }
-        return AppUpdate(versionName: newest.versionName, versionCode: newest.versionCode, notes: newest.desc ?? "", url: url)
-    }
-
-    private struct LossyEnvelope: Decodable {
-        private struct Skip: Decodable {}
-        let ios: [Entry]
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            guard var array = try? container.nestedUnkeyedContainer(forKey: .ios) else {
-                ios = []
-                return
-            }
-            var parsed: [Entry] = []
-            while !array.isAtEnd {
-                if let entry = try? array.decode(Entry.self) {
-                    parsed.append(entry)
-                } else {
-                    _ = try? array.decode(Skip.self)
-                }
-            }
-            ios = parsed
-        }
-
-        private enum CodingKeys: String, CodingKey { case ios }
+        entries(in: data)
+            .filter { $0.versionCode > currentBuild }
+            .max { $0.versionCode < $1.versionCode }?
+            .appUpdate
     }
 
     private static func entries(in data: Data) -> [Entry] {
-        (try? JSONDecoder().decode(LossyEnvelope.self, from: data))?.ios ?? []
+        (try? GxuJSON.decode(Envelope.self, from: data))?.ios?.elements ?? []
     }
 
     public static func check(session: URLSession = .shared) async -> AppUpdate? {
@@ -67,12 +53,10 @@ public enum VersionCheck {
     static func releases() async -> [AppUpdate] {
         guard let data = await fetch(session: .shared) else { return [] }
         var seen: Set<Int> = []
-        return entries(in: data).sorted { $0.versionCode > $1.versionCode }.compactMap { entry in
-            guard let link = entry.ori?["appStore"] ?? entry.ori?["testFlight"],
-                  let url = URL(string: link), url.scheme == "https",
-                  seen.insert(entry.versionCode).inserted else { return nil }
-            return AppUpdate(versionName: entry.versionName, versionCode: entry.versionCode, notes: entry.desc ?? "", url: url)
-        }
+        return entries(in: data)
+            .sorted { $0.versionCode > $1.versionCode }
+            .compactMap(\.appUpdate)
+            .filter { seen.insert($0.versionCode).inserted }
     }
 
     private static func fetch(session: URLSession) async -> Data? {

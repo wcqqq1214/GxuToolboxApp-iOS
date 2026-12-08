@@ -71,8 +71,7 @@ public struct AttendanceAccountView: View {
                             } else if model.isLoadingCaptcha {
                                 ProgressView()
                             } else {
-                                Label("刷新验证码", systemImage: "arrow.clockwise")
-                                    .labelStyle(.iconOnly)
+                                Label("刷新验证码", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                             }
                         }
                         .frame(width: 96, height: 36)
@@ -89,16 +88,10 @@ public struct AttendanceAccountView: View {
                 }
             }
             Section {
-                Button {
+                AsyncSubmitButton(title: "登录", isWorking: model.isWorking, disabled: !model.canSubmit) {
                     focus = nil
-                    Task { await model.submit() }
-                } label: {
-                    HStack {
-                        Text("登录")
-                        if model.isWorking { Spacer(); ProgressView() }
-                    }
+                    await model.submit()
                 }
-                .disabled(!model.canSubmit)
             }
         }
     }
