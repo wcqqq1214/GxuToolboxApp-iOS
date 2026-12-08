@@ -2,32 +2,6 @@ import Foundation
 import GxuFoundation
 import GxuNetworking
 
-public protocol TokenStore: Sendable {
-    func load() -> String?
-    func save(_ token: String?)
-}
-
-public final class KeychainTokenStore: TokenStore {
-    private let store: KeychainCredentialStore
-    private let system: AuthSystem
-    public init(system: AuthSystem = .attendance, accessGroup: String? = GxuConfig.keychainAccessGroup) {
-        self.system = system
-        store = KeychainCredentialStore(service: "com.gxutool.ios.tokens", accessGroup: accessGroup)
-    }
-    public func load() -> String? { store.load(system)?.password }
-    public func save(_ token: String?) {
-        if let token { try? store.save(Credential(username: "token", password: token), for: system) } else { store.delete(system) }
-    }
-}
-
-public final class InMemoryTokenStore: TokenStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var token: String?
-    public init(_ token: String? = nil) { self.token = token }
-    public func load() -> String? { lock.withLock { token } }
-    public func save(_ token: String?) { lock.withLock { self.token = token } }
-}
-
 public struct AttendanceCaptcha: Sendable, Equatable {
     public let imageDataURL: String
     public let ticket: String?
@@ -86,7 +60,6 @@ public final class AttendanceSession: SessionRenewer, @unchecked Sendable {
     private let lock = NSLock()
     private var observer: (@Sendable (AuthState) -> Void)?
     private var info: AttendanceLoginInfo?
-
     private static let infoKey = "attendance.loginInfo"
     private let defaults: UserDefaults
 
@@ -94,7 +67,7 @@ public final class AttendanceSession: SessionRenewer, @unchecked Sendable {
         self.transport = transport
         self.tokens = tokens
         self.defaults = defaults
-        info = defaults.data(forKey: Self.infoKey).flatMap { try? JSONDecoder().decode(AttendanceLoginInfo.self, from: $0) }
+        info = defaults.data(forKey: Self.infoKey).flatMap { try? GxuJSON.decode(AttendanceLoginInfo.self, from: $0) }
     }
 
     public func setObserver(_ observer: (@Sendable (AuthState) -> Void)?) {
@@ -118,7 +91,7 @@ public final class AttendanceSession: SessionRenewer, @unchecked Sendable {
         let newInfo = AttendanceLoginInfo(userId: result.userId, calendarId: result.calendarId)
         let observer = lock.withLock {
             tokens.save(result.token)
-            defaults.set(try? JSONEncoder().encode(newInfo), forKey: Self.infoKey)
+            defaults.set(try? GxuJSON.encode(newInfo), forKey: Self.infoKey)
             info = newInfo
             return self.observer
         }
@@ -151,19 +124,17 @@ public final class AttendanceSession: SessionRenewer, @unchecked Sendable {
 public struct SessionRenewers: SessionRenewer {
     private let jw: any SessionRenewer
     private let attendance: any SessionRenewer
+
     public init(jw: any SessionRenewer, attendance: any SessionRenewer) {
         self.jw = jw
         self.attendance = attendance
     }
+
     public func renew(_ system: AuthSystem) async throws {
-        try await renewer(for: system).renew(system)
+        try await (system == .attendance ? attendance : jw).renew(system)
     }
 
     public func renew(_ system: AuthSystem, rejectedToken: String?) async throws {
-        try await renewer(for: system).renew(system, rejectedToken: rejectedToken)
-    }
-
-    private func renewer(for system: AuthSystem) -> any SessionRenewer {
-        system == .attendance ? attendance : jw
+        try await (system == .attendance ? attendance : jw).renew(system, rejectedToken: rejectedToken)
     }
 }

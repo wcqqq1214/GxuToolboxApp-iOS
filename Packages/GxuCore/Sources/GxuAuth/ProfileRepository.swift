@@ -27,8 +27,6 @@ public struct UserProfile: Codable, Sendable, Equatable {
     }
 }
 
-private struct ProfileBody: Encodable, Sendable { let isFull: Bool }
-
 private struct ProfileDTO: Decodable, Sendable {
     let student_id: String
     let name: String?
@@ -66,7 +64,7 @@ public struct ProfileRepository: Sendable {
 
     @discardableResult
     public func load(studentId: String) async throws -> UserProfile {
-        let dto = try await backend.postData("/jw/profile", body: ProfileBody(isFull: false), auth: .jw, as: ProfileDTO.self)
+        let dto = try await backend.postData("/jw/profile", body: ["isFull": false], auth: .jw, as: ProfileDTO.self)
         guard dto.student_id == studentId else { throw GxuError.invalidData("账号已切换，请重试") }
         guard let year = dto.grade.value, let years = dto.study_years.value else {
             throw GxuError.invalidData("用户资料缺少入学年份或学制")

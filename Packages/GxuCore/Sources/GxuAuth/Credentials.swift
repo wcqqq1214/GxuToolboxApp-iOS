@@ -44,30 +44,24 @@ public final class KeychainCredentialStore: CredentialStore {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let loaded: Credential?
-        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-           let data = result as? Data {
-            loaded = try? JSONDecoder().decode(Credential.self, from: data)
-        } else {
-            loaded = nil
-        }
+        let loaded: Credential? = SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
+            ? (result as? Data).flatMap { try? GxuJSON.decode(Credential.self, from: $0) }
+            : nil
         cache.withLock { _ = $0.updateValue(loaded, forKey: system) }
         return loaded
     }
 
     public func save(_ credential: Credential, for system: AuthSystem) throws {
-        let data = try JSONEncoder().encode(credential)
+        let data = try GxuJSON.encode(credential)
         let status = SecItemUpdate(query(system) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess {
-            cache.withLock { _ = $0.updateValue(credential, forKey: system) }
-            return
+        if status != errSecSuccess {
+            guard status == errSecItemNotFound else { throw GxuError.invalidData("无法保存账号（Keychain \(status)）") }
+            var add = query(system)
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let addStatus = SecItemAdd(add as CFDictionary, nil)
+            guard addStatus == errSecSuccess else { throw GxuError.invalidData("无法保存账号（Keychain \(addStatus)）") }
         }
-        guard status == errSecItemNotFound else { throw GxuError.invalidData("无法保存账号（Keychain \(status)）") }
-        var add = query(system)
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let addStatus = SecItemAdd(add as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw GxuError.invalidData("无法保存账号（Keychain \(addStatus)）") }
         cache.withLock { _ = $0.updateValue(credential, forKey: system) }
     }
 
@@ -86,4 +80,32 @@ public final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable
     public func load(_ system: AuthSystem) -> Credential? { lock.withLock { items[system] } }
     public func save(_ credential: Credential, for system: AuthSystem) throws { lock.withLock { items[system] = credential } }
     public func delete(_ system: AuthSystem) { lock.withLock { items[system] = nil } }
+}
+
+public protocol TokenStore: Sendable {
+    func load() -> String?
+    func save(_ token: String?)
+}
+
+public final class KeychainTokenStore: TokenStore {
+    private let store: KeychainCredentialStore
+    private let system: AuthSystem
+
+    public init(system: AuthSystem = .attendance, accessGroup: String? = GxuConfig.keychainAccessGroup) {
+        self.system = system
+        store = KeychainCredentialStore(service: "com.gxutool.ios.tokens", accessGroup: accessGroup)
+    }
+
+    public func load() -> String? { store.load(system)?.password }
+    public func save(_ token: String?) {
+        if let token { try? store.save(Credential(username: "token", password: token), for: system) } else { store.delete(system) }
+    }
+}
+
+public final class InMemoryTokenStore: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: String?
+    public init(_ token: String? = nil) { self.token = token }
+    public func load() -> String? { lock.withLock { token } }
+    public func save(_ token: String?) { lock.withLock { self.token = token } }
 }

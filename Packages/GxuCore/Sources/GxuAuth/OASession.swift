@@ -1,9 +1,11 @@
 import Foundation
 import GxuFoundation
+import GxuNetworking
 
 public actor OASession {
     public static let apiBase = "https://oa.gxu.edu.cn/api/gxuoa"
     static let loginURL = URL(string: "https://oa.gxu.edu.cn/api/gxuoaAuth/gxuoa/auth/login")!
+    static let oaHost = "oa.gxu.edu.cn"
 
     private let credentials: any CredentialStore
     private let tokens: any TokenStore
@@ -29,11 +31,9 @@ public actor OASession {
         request.httpMethod = "POST"
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["Account": username, "Password": password])
-        let (data, response) = try await perform(request)
+        let (data, response) = try await session.performRequest(request)
         try checkGeneration(generation)
-        guard (200..<300).contains(response.statusCode) else {
-            throw Self.httpError(response, data)
-        }
+        guard (200..<300).contains(response.statusCode) else { throw Self.httpError(response, data) }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ErrorLog.shared.record("auth", "OA 登录：响应不是 JSON（HTTP \(response.statusCode)，\(response.value(forHTTPHeaderField: "Content-Type") ?? "无 Content-Type")，\(response.url?.host ?? "?")）")
             throw GxuError.invalidData("OA 返回了意料之外的内容（不是登录结果），可能需要连接校园网或 VPN，或服务暂时不可用。详情见「设置 → 诊断日志」。")
@@ -42,7 +42,7 @@ public actor OASession {
         guard code == 200 else {
             let message = (object["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             ErrorLog.shared.record("auth", "OA 登录被服务端拒绝（code \(code.map(String.init) ?? "?")，type \((object["type"] as? String) ?? "?")，message：\(String(message.prefix(80)))）")
-            if (code == 400 || code == 401), !message.isEmpty { throw GxuError.credentialsRejected(.oa, message) }
+            if code == 400 || code == 401, !message.isEmpty { throw GxuError.credentialsRejected(.oa, message) }
             throw GxuError.invalidData(message.isEmpty ? "OA 登录失败，服务器没有给出原因（code \(code.map(String.init) ?? "?")）。" : message)
         }
         guard let result = object["result"] as? [String: Any], let token = result["accessToken"] as? String, !token.isEmpty else {
@@ -75,18 +75,16 @@ public actor OASession {
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let generation = self.generation
-        var token = tokens.load()
-        if token == nil {
+        if tokens.load() == nil {
             try await renew()
             try checkGeneration(generation)
-            token = tokens.load()
         }
-        var (data, response) = try await perform(authorized(request, token: token))
+        var (data, response) = try await session.performRequest(authorized(request, token: tokens.load()))
         try checkGeneration(generation)
         if Self.isUnauthorized(data, response) {
             try await renew()
             try checkGeneration(generation)
-            (data, response) = try await perform(authorized(request, token: tokens.load()))
+            (data, response) = try await session.performRequest(authorized(request, token: tokens.load()))
             try checkGeneration(generation)
             if Self.isUnauthorized(data, response) {
                 observer?(.needsRelogin)
@@ -117,19 +115,16 @@ public actor OASession {
 
     public func download(_ url: URL, preferredExtension: String? = nil) async throws -> URL {
         guard url.scheme == "https", Self.isSchoolHost(url.host) else { throw GxuError.invalidData("不支持的文件地址") }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        let (data, response) = try await send(request)
+        let (data, response) = try await send(URLRequest(url: url))
         let name = Self.safeFileName(for: url, contentType: response.value(forHTTPHeaderField: "Content-Type"), preferredExtension: preferredExtension)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oa-preview", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oa-preview", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent(name)
         try data.write(to: target, options: .atomic)
         return target
     }
-
-    static let oaHost = "oa.gxu.edu.cn"
 
     static func isSchoolHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased() else { return false }
@@ -138,16 +133,14 @@ public actor OASession {
 
     static func safeFileName(for url: URL, contentType: String?, preferredExtension: String?) -> String {
         let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        var base = url.lastPathComponent.replacingOccurrences(of: "\\", with: "/")
-        base = String(base.split(separator: "/").last ?? "")
+        var base = String(url.lastPathComponent.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last ?? "")
         base = String(base.map { allowed.contains($0) || ($0.unicodeScalars.first.map { $0.value >= 0x4E00 && $0.value <= 0x9FFF } ?? false) ? $0 : "_" })
         while base.hasPrefix(".") { base.removeFirst() }
         base = base.replacingOccurrences(of: "..", with: "_")
         if base.count > 80 { base = String(base.prefix(80)) }
         if base.isEmpty { base = "file" }
         let known: Set<String> = ["pdf", "docx", "doc"]
-        let current = (base as NSString).pathExtension.lowercased()
-        guard !known.contains(current) else { return base }
+        guard !known.contains((base as NSString).pathExtension.lowercased()) else { return base }
         let type = (contentType ?? "").lowercased()
         let ext: String? = type.contains("pdf") ? "pdf"
             : type.contains("wordprocessingml") ? "docx"
@@ -155,7 +148,6 @@ public actor OASession {
             : preferredExtension.flatMap { known.contains($0.lowercased()) ? $0.lowercased() : nil }
         return ext.map { "\(base).\($0)" } ?? base
     }
-
 
     private func checkGeneration(_ generation: Int) throws {
         guard generation == self.generation else { throw CancellationError() }
@@ -187,17 +179,8 @@ public actor OASession {
     private static func isUnauthorized(_ data: Data, _ response: HTTPURLResponse) -> Bool {
         if response.statusCode == 401 { return true }
         guard (200..<300).contains(response.statusCode),
-              looksLikeJSONObject(data),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return (object["code"] as? Int) == 401
-    }
-
-    private static func looksLikeJSONObject(_ data: Data) -> Bool {
-        for byte in data {
-            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D { continue }
-            return byte == 0x7B
-        }
-        return false
     }
 
     private func authorized(_ request: URLRequest, token: String?) -> URLRequest {
@@ -205,36 +188,16 @@ public actor OASession {
         if let url = request.url, url.scheme == "https", url.host?.lowercased() == Self.oaHost,
            url.port == nil || url.port == 443, let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            if let cookie = HTTPCookie(properties: [
-                .originURL: url, .domain: Self.oaHost, .path: "/", .name: "token", .value: token, .secure: "TRUE",
-            ]) {
+            if let cookie = HTTPCookie(properties: [.originURL: url, .domain: Self.oaHost, .path: "/", .name: "token", .value: token, .secure: "TRUE"]) {
                 session.configuration.httpCookieStorage?.setCookies([cookie], for: url, mainDocumentURL: url)
             }
         }
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw GxuError.network("无效的服务器响应") }
-            return (data, http)
-        } catch let error as GxuError {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch {
-            ErrorLog.shared.recordRequest(method: request.httpMethod ?? "GET", url: request.url, failure: "network error \((error as? URLError)?.code.rawValue ?? 0)")
-            throw GxuError.network("网络连接失败，请检查网络后重试")
-        }
-    }
-
     static func httpError(_ response: HTTPURLResponse, _ data: Data) -> GxuError {
         ErrorLog.shared.recordRequest(method: "OA", url: response.url, failure: "HTTP \(response.statusCode)")
         if response.statusCode == 403 { return .http(status: 403, message: "OA 系统拒绝访问，可能需要连接校园网或 VPN。") }
-        let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
-        return .http(status: response.statusCode, message: message)
+        return .http(status: response.statusCode, message: GxuJSON.errorMessage(in: data))
     }
 }

@@ -2,9 +2,9 @@ import Foundation
 import GxuFoundation
 import GxuNetworking
 
-public enum AuthState: Sendable, Equatable { case noAccount, needsRelogin, authenticated }
+public enum AuthState: Sendable, Equatable {
+    case noAccount, needsRelogin, authenticated
 
-extension AuthState {
     public var displayText: String {
         switch self {
         case .noAccount: "未登录"
@@ -14,11 +14,6 @@ extension AuthState {
     }
 
     public var showsLoginForm: Bool { self != .authenticated }
-}
-
-private struct JwLoginBody: Encodable, Sendable {
-    let username: String
-    let password: String
 }
 
 public actor JwSessionManager: SessionRenewer {
@@ -45,18 +40,16 @@ public actor JwSessionManager: SessionRenewer {
 
     public func webSessionCookies(refresh: Bool = false) async throws -> [HTTPCookie] {
         if refresh || !hasSessionCookie() { try await renew(.jw) }
-        return (cookies.cookies(for: GxuConfig.jwCookieURL) ?? []).filter {
-            ["JSESSIONID", "route"].contains($0.name)
-        }
+        return (cookies.cookies(for: GxuConfig.jwCookieURL) ?? []).filter { ["JSESSIONID", "route"].contains($0.name) }
     }
 
     public func login(username: String, password: String) async throws {
         clearSession()
         let revisionAtLoginStart = logoutRevision
-        let (data, response) = try await transport.rawPost("/jw/login", body: JwLoginBody(username: username, password: password))
+        let (data, response) = try await transport.rawPost("/jw/login", body: ["username": username, "password": password])
         guard revisionAtLoginStart == logoutRevision else { throw CancellationError() }
         guard (200..<300).contains(response.statusCode) else {
-            let message = Self.message(in: data)
+            let message = GxuJSON.errorMessage(in: data)
             if response.statusCode == 401, Self.isCredentialRejectionMessage(message) {
                 throw GxuError.credentialsRejected(.jw, message ?? "")
             }
@@ -123,10 +116,5 @@ public actor JwSessionManager: SessionRenewer {
         guard let message, !message.isEmpty else { return false }
         return ["账号或密码", "用户名或密码", "账号密码", "密码错误", "密码不正确", "密码不对", "账号错误", "用户名错误", "账号不存在"]
             .contains { message.contains($0) }
-    }
-
-    private static func message(in data: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return (object["message"] as? String) ?? (object["msg"] as? String)
     }
 }

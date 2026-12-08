@@ -1,19 +1,11 @@
 import Foundation
 import GxuFoundation
+import GxuNetworking
 import Synchronization
 
 public struct EngTrainingSession: Sendable, Equatable {
     public let studentCode: String
     public let token: String
-}
-
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
 }
 
 public actor UnifiedAuthSession {
@@ -31,7 +23,6 @@ public actor UnifiedAuthSession {
     private var observer: (@Sendable (AuthState, UUID) -> Void)?
 
     private var currentGeneration: UUID { generation.withLock { $0 } }
-
     nonisolated func isCurrent(_ id: UUID) -> Bool { generation.withLock { $0 == id } }
 
     private func checkGeneration(_ id: UUID) throws {
@@ -50,17 +41,16 @@ public actor UnifiedAuthSession {
 
     public init(credentials: any CredentialStore, configuration: URLSessionConfiguration = .ephemeral) {
         self.credentials = credentials
-        configuration.timeoutIntervalForRequest = 15
         configuration.httpShouldSetCookies = true
         self.configuration = configuration
-        self.session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        self.session = URLSession.makeNoRedirect(configuration: configuration, timeout: 15)
     }
 
     private func replaceSession() -> URLSession {
         let previous = session
-        let configuration = configuration.copy() as! URLSessionConfiguration
-        configuration.httpCookieStorage = URLSessionConfiguration.ephemeral.httpCookieStorage
-        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        let copy = configuration.copy() as! URLSessionConfiguration
+        copy.httpCookieStorage = URLSessionConfiguration.ephemeral.httpCookieStorage
+        session = URLSession.makeNoRedirect(configuration: copy, timeout: 15)
         return previous
     }
 
@@ -72,7 +62,6 @@ public actor UnifiedAuthSession {
     }
 
     func setObserver(_ observer: (@Sendable (AuthState, UUID) -> Void)?) { self.observer = observer }
-
 
     public func login(username: String, password: String) async throws {
         let id = advanceGeneration()
@@ -96,9 +85,7 @@ public actor UnifiedAuthSession {
     }
 
     private func checkSessionAccess(generation: UUID) async throws -> Bool {
-        var request = URLRequest(url: URL(string: "http://ca.gxu.edu.cn:81/zfim/application/home/getYyfz.zf")!)
-        request.httpMethod = "GET"
-        let landing = try await follow(request, generation: generation)
+        let landing = try await follow(URLRequest(url: URL(string: "http://ca.gxu.edu.cn:81/zfim/application/home/getYyfz.zf")!), generation: generation)
         guard (200..<300).contains(landing.status) else {
             Self.log("校验接口", landing, note: "状态码异常")
             return false
@@ -114,9 +101,7 @@ public actor UnifiedAuthSession {
         let id = advanceGeneration()
         let previous = replaceSession()
         defer { previous.invalidateAndCancel() }
-        var request = URLRequest(url: URL(string: "\(Self.caBase)/logout?service=http://ca.gxu.edu.cn:81/zfim/logout")!)
-        request.httpMethod = "GET"
-        _ = try? await follow(request, generation: id, using: previous)
+        _ = try? await follow(URLRequest(url: URL(string: "\(Self.caBase)/logout?service=http://ca.gxu.edu.cn:81/zfim/logout")!), generation: id, using: previous)
     }
 
     public func renew() async throws {
@@ -130,7 +115,6 @@ public actor UnifiedAuthSession {
         defer { if isCurrent(id) { renewalTask = nil } }
         try await task.value
     }
-
 
     @discardableResult
     public func serviceLogin(_ service: String) async throws -> (url: URL, data: Data) {
@@ -174,9 +158,7 @@ public actor UnifiedAuthSession {
         var request = URLRequest(url: URL(string: "http://xlzxms.gxu.edu.cn/api/security-server/dietc/sys/authorizing/loginsso")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "username": studentCode, "code": "ssocode", "queryParam": "queryParam", "password": "1",
-        ])
+        request.httpBody = try GxuJSON.encode(["username": studentCode, "code": "ssocode", "queryParam": "queryParam", "password": "1"])
         let (data, response) = try await send(request, generation: generation)
         guard (200..<300).contains(response.statusCode) else { throw GxuError.http(status: response.statusCode, message: nil) }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -186,7 +168,6 @@ public actor UnifiedAuthSession {
         return EngTrainingSession(studentCode: studentCode, token: token)
     }
 
-
     private struct PubKey: Decodable { let modulus: String; let exponent: String }
 
     private func casLogin(username: String, password: String, service: String?, generation: UUID) async throws -> Landing {
@@ -194,10 +175,8 @@ public actor UnifiedAuthSession {
         if let cookies = session.configuration.httpCookieStorage {
             for cookie in cookies.cookies ?? [] where cookie.domain.contains("gxu.edu.cn") { cookies.deleteCookie(cookie) }
         }
-
-        let keyRequest = URLRequest(url: URL(string: "\(Self.caBase)/v2/getPubKey")!)
-        let (keyData, keyResponse) = try await send(keyRequest, generation: generation)
-        guard (200..<300).contains(keyResponse.statusCode), let key = try? JSONDecoder().decode(PubKey.self, from: keyData) else {
+        let (keyData, keyResponse) = try await send(URLRequest(url: URL(string: "\(Self.caBase)/v2/getPubKey")!), generation: generation)
+        guard (200..<300).contains(keyResponse.statusCode), let key = try? GxuJSON.decode(PubKey.self, from: keyData) else {
             throw GxuError.invalidData("获取统一认证公钥失败")
         }
         let encrypted = try ZfcaRSA.encrypt(password: password, exponentHex: key.exponent, modulusHex: key.modulus)
@@ -218,9 +197,9 @@ public actor UnifiedAuthSession {
         var post = URLRequest(url: components.url!)
         post.httpMethod = "POST"
         post.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        post.httpBody = Self.formBody([
+        post.httpBody = Data(QueryString.encode([
             ("username", username), ("password", encrypted), ("execution", execution), ("_eventId", "submit"),
-        ])
+        ]).utf8)
         let result = try await follow(post, generation: generation)
         try checkGeneration(generation)
         try Self.ensureReachable(result, step: "提交登录")
@@ -237,8 +216,7 @@ public actor UnifiedAuthSession {
     private func kaptchaRequired(generation: UUID) async throws -> Bool {
         let result = try? await send(URLRequest(url: URL(string: "\(Self.caBase)/v2/getKaptchaStatus")!), generation: generation)
         try checkGeneration(generation)
-        guard let (data, response) = result,
-              (200..<300).contains(response.statusCode) else { return false }
+        guard let (data, response) = result, (200..<300).contains(response.statusCode) else { return false }
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
     }
 
@@ -251,9 +229,7 @@ public actor UnifiedAuthSession {
                   let next = URL(string: location, relativeTo: response.url)?.absoluteURL else {
                 return Landing(url: response.url ?? request.url!, data: data, status: response.statusCode)
             }
-            var nextRequest = URLRequest(url: next)
-            nextRequest.httpMethod = "GET"
-            request = nextRequest
+            request = URLRequest(url: next)
         }
         throw GxuError.network("重定向次数过多")
     }
@@ -261,23 +237,14 @@ public actor UnifiedAuthSession {
     private func send(_ request: URLRequest, generation: UUID, using transport: URLSession? = nil) async throws -> (Data, HTTPURLResponse) {
         try checkGeneration(generation)
         do {
-            let (data, response) = try await (transport ?? session).data(for: request)
+            let result = try await (transport ?? session).performRequest(request)
             try checkGeneration(generation)
-            guard let http = response as? HTTPURLResponse else { throw GxuError.network("无效的服务器响应") }
-            return (data, http)
-        } catch let error as GxuError {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
+            return result
         } catch {
             try checkGeneration(generation)
-            ErrorLog.shared.recordRequest(method: request.httpMethod ?? "GET", url: request.url, failure: "network error \((error as? URLError)?.code.rawValue ?? 0)")
-            throw GxuError.network("网络连接失败，请检查网络后重试")
+            throw error
         }
     }
-
 
     struct Landing {
         let url: URL
@@ -287,8 +254,10 @@ public actor UnifiedAuthSession {
 
     static func ensureReachable(_ landing: Landing, step: String) throws {
         switch landing.status {
-        case 200..<400: return
-        case 401 where isLoginPage(landing.data): return
+        case 200..<400:
+            return
+        case 401 where isLoginPage(landing.data):
+            return
         case 403:
             log(step, landing, note: "被拒绝访问")
             throw GxuError.http(status: 403, message: "统一认证拒绝访问，可能需要连接校园网或 VPN。")
@@ -303,10 +272,9 @@ public actor UnifiedAuthSession {
 
     static func pageErrorMessage(in html: Data) -> String {
         let text = String(decoding: html.prefix(60_000), as: UTF8.self)
-        guard let range = text.range(of: #"(?s)id="errormsg"[^>]*>(.*?)</p>"#, options: [.regularExpression]) else { return "" }
-        let fragment = String(text[range])
-        guard let open = fragment.firstIndex(of: ">") else { return "" }
-        let inner = fragment[fragment.index(after: open)...].replacingOccurrences(of: "</p>", with: "")
+        guard let range = text.range(of: #"(?s)id="errormsg"[^>]*>(.*?)</p>"#, options: .regularExpression),
+              let open = text[range].firstIndex(of: ">") else { return "" }
+        let inner = text[text[range].index(after: open)..<range.upperBound].replacingOccurrences(of: "</p>", with: "")
         return inner.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines).prefix(80).description
@@ -317,7 +285,7 @@ public actor UnifiedAuthSession {
         if message.contains("验证码") {
             return .invalidData("统一认证要求输入验证码（\(message)）。请先在浏览器登录一次，或稍后再试。")
         }
-        if message.contains("锁定") || message.contains("冻结") || message.contains("停用") || message.contains("禁用") {
+        if ["锁定", "冻结", "停用", "禁用"].contains(where: message.contains) {
             return .credentialsRejected(.unified, "统一认证提示：\(message)。")
         }
         if !message.isEmpty { return .credentialsRejected(.unified, "统一认证提示：\(message)") }
@@ -325,10 +293,8 @@ public actor UnifiedAuthSession {
     }
 
     static func log(_ step: String, _ landing: Landing, note: String) {
-        let host = landing.url.host ?? "?"
-        ErrorLog.shared.record("auth", "统一认证 \(step)：\(note)（HTTP \(landing.status)，\(host)\(landing.url.path)）")
+        ErrorLog.shared.record("auth", "统一认证 \(step)：\(note)（HTTP \(landing.status)，\(landing.url.host ?? "?")\(landing.url.path)）")
     }
-
 
     static func isJSONContainer(_ data: Data) -> Bool {
         guard let object = try? JSONSerialization.jsonObject(with: data) else { return false }
@@ -337,11 +303,7 @@ public actor UnifiedAuthSession {
 
     static func execution(in html: Data) -> String? {
         let text = String(decoding: html, as: UTF8.self)
-        let patterns = [
-            #"name="execution"[^>]*?value="([^"]+)""#,
-            #"value="([^"]+)"[^>]*?name="execution""#,
-        ]
-        for pattern in patterns {
+        for pattern in [#"name="execution"[^>]*?value="([^"]+)""#, #"value="([^"]+)"[^>]*?name="execution""#] {
             if let range = text.range(of: pattern, options: .regularExpression),
                let match = text[range].range(of: #"value="([^"]+)""#, options: .regularExpression) {
                 return String(text[match].dropFirst(7).dropLast(1))
@@ -360,11 +322,5 @@ public actor UnifiedAuthSession {
         guard let index = text.lastIndex(of: "=") else { return nil }
         let code = String(text[text.index(after: index)...])
         return code.isEmpty ? nil : code
-    }
-
-    static func formBody(_ fields: [(String, String)]) -> Data {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&=+?/:;@$,")
-        return Data(fields.map { "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }.joined(separator: "&").utf8)
     }
 }

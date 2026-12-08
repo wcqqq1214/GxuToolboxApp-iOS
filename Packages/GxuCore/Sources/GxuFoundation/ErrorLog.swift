@@ -27,12 +27,15 @@ public final class ErrorLog: @unchecked Sendable {
     private var previousFile: URL { directory.appendingPathComponent("errors.1.log") }
 
     public func record(_ category: String, _ message: String) {
-        let redacted = Self.redact(message)
+        let line = "\(formatter.string(from: Date())) [\(category)] \(Self.redact(message))\n"
         lock.withLock {
-            let line = "\(formatter.string(from: Date())) [\(category)] \(redacted)\n"
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                rotateIfNeeded(adding: line.utf8.count)
+                let size = (try? FileManager.default.attributesOfItem(atPath: currentFile.path)[.size] as? Int) ?? 0
+                if size + line.utf8.count > maxBytes {
+                    try? FileManager.default.removeItem(at: previousFile)
+                    try? FileManager.default.moveItem(at: currentFile, to: previousFile)
+                }
                 if !FileManager.default.fileExists(atPath: currentFile.path) {
                     FileManager.default.createFile(atPath: currentFile.path, contents: nil)
                 }
@@ -40,8 +43,7 @@ public final class ErrorLog: @unchecked Sendable {
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: Data(line.utf8))
-            } catch {
-            }
+            } catch {}
         }
     }
 
@@ -78,17 +80,9 @@ public final class ErrorLog: @unchecked Sendable {
         }
     }
 
-    private func rotateIfNeeded(adding bytes: Int) {
-        let size = (try? FileManager.default.attributesOfItem(atPath: currentFile.path)[.size] as? Int) ?? 0
-        guard size + bytes > maxBytes else { return }
-        try? FileManager.default.removeItem(at: previousFile)
-        try? FileManager.default.moveItem(at: currentFile, to: previousFile)
-    }
-
-
     private static let redactionRules: [(NSRegularExpression, String)] = {
         let secretKey = #"[A-Za-z_]*(?:password|passwd|pwd|secret|token)"#
-        let raw: [(String, String)] = [
+        return [
             (#"\?[^\s"'<>]*"#, "?…"),
             (#"(?i)("[A-Za-z_]*(?:password|passwd|pwd|secret|token|authorization|cookie)[A-Za-z_]*"\s*:\s*)"[^"]*""#, #"$1"***""#),
             (#"(?i)\b(Bearer|Token)\s+[A-Za-z0-9._\-]+"#, "$1 ***"),
@@ -97,19 +91,14 @@ public final class ErrorLog: @unchecked Sendable {
             (#"(?i)(\#(secretKey)|密码|口令)\s*=\s*[^\s&"']+"#, "$1=***"),
             (#"(?i)\bJSESSIONID=[^\s;,]+"#, "JSESSIONID=***"),
             (#"\d(?:[ -]?\d){7,}"#, "‹数字›"),
-        ]
-        return raw.compactMap { pattern, template in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-            return (regex, template)
+        ].compactMap { pattern, template in
+            (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
         }
     }()
 
     public static func redact(_ text: String) -> String {
-        var result = text
-        for (regex, template) in redactionRules {
-            let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
+        redactionRules.reduce(text) { result, rule in
+            rule.0.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: rule.1)
         }
-        return result
     }
 }

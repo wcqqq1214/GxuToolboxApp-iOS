@@ -1,5 +1,6 @@
 import Foundation
 import GxuFoundation
+import GxuNetworking
 
 public struct WjxtPendingFile: Sendable, Equatable, Identifiable {
     public let content: String
@@ -55,7 +56,6 @@ public actor WjxtSession {
         return Self.parsePending(html)
     }
 
-
     private func fetchPending() async throws -> String {
         var request = URLRequest(url: URL(string: "Wjxt_UI/qstwj.aspx", relativeTo: Self.base)!)
         request.httpMethod = "POST"
@@ -65,23 +65,10 @@ public actor WjxtSession {
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw GxuError.network("无效的服务器响应") }
-            guard (200..<400).contains(http.statusCode) else { throw GxuError.http(status: http.statusCode, message: nil) }
-            return (data, http)
-        } catch let error as GxuError {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch {
-            ErrorLog.shared.recordRequest(method: request.httpMethod ?? "GET", url: request.url, failure: "network error \((error as? URLError)?.code.rawValue ?? 0)")
-            throw GxuError.network("网络连接失败，请检查网络后重试")
-        }
+        let (data, http) = try await session.performRequest(request)
+        guard (200..<400).contains(http.statusCode) else { throw GxuError.http(status: http.statusCode, message: nil) }
+        return (data, http)
     }
-
 
     static func isLoginFailure(_ html: String) -> Bool { html.contains("alert") }
 
@@ -90,40 +77,31 @@ public actor WjxtSession {
         return String(data: data, encoding: encoding) ?? String(decoding: data, as: UTF8.self)
     }
 
-    static func encode(_ value: String) -> String {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&=+?/:;@$,")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-    }
+    static func encode(_ value: String) -> String { QueryString.encode(value) }
 
     private static let spanRegex = try! NSRegularExpression(pattern: "<span[^>]*>(.*?)</span>", options: [.dotMatchesLineSeparators, .caseInsensitive])
     private static let linkRegex = try! NSRegularExpression(pattern: "<span[^>]*>\\s*<a[^>]*href=\"([^\"]*)\"", options: [.dotMatchesLineSeparators, .caseInsensitive])
-    private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]*>")
     private static let idRegex = try! NSRegularExpression(pattern: "id=(\\d+)", options: [.caseInsensitive])
 
     static func parsePending(_ html: String) -> [WjxtPendingFile] {
-        func matches(_ regex: NSRegularExpression, in text: String) -> [[String]] {
-            regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
-                (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+        func captures(_ regex: NSRegularExpression, in text: String) -> [String] {
+            regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+                Range($0.range(at: 1), in: text).map { String(text[$0]) }
             }
         }
-        func stripTags(_ text: String) -> String {
-            let range = NSRange(text.startIndex..., in: text)
-            return tagRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+        let spans = captures(spanRegex, in: html).map {
+            $0.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
                 .replacingOccurrences(of: "&nbsp;", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let spans = matches(spanRegex, in: html).map { stripTags($0[1]) }.filter { !$0.isEmpty }
-        let links = matches(linkRegex, in: html).map { $0[1] }
-        var result: [WjxtPendingFile] = []
-        var index = 0
-        while index < spans.count {
-            let content = spans[index..<min(index + 3, spans.count)].joined(separator: "-")
+        }.filter { !$0.isEmpty }
+        let links = captures(linkRegex, in: html)
+        return stride(from: 0, to: spans.count, by: 3).map { index in
             let href = index / 3 < links.count ? links[index / 3] : ""
-            let id = matches(idRegex, in: href).first?[1] ?? ""
-            result.append(WjxtPendingFile(content: content, id: id, href: href))
-            index += 3
+            return WjxtPendingFile(
+                content: spans[index..<min(index + 3, spans.count)].joined(separator: "-"),
+                id: captures(idRegex, in: href).first ?? "",
+                href: href
+            )
         }
-        return result
     }
 }

@@ -41,8 +41,7 @@ public final class AppDatabase: Sendable {
         return try backup.withLock {
             let hadPreservedBackup = try backup.preservedDatabase() != nil
             if !hadPreservedBackup { try backup.create() }
-            let pool = try DatabasePool(path: url.path)
-            let database = try AppDatabase(writer: pool, features: features)
+            let database = try AppDatabase(writer: try DatabasePool(path: url.path), features: features)
             try backup.finish(archive: hadPreservedBackup)
             return database
         }
@@ -56,6 +55,32 @@ public final class AppDatabase: Sendable {
 
     public static func inMemory(features: [FeatureMigrations]) throws -> AppDatabase {
         try AppDatabase(writer: try DatabaseQueue(), features: features)
+    }
+
+    public func readJSON<T: Decodable>(
+        _ type: T.Type = T.self, sql: String, arguments: StatementArguments = [],
+        readContext: String, decodeContext: String
+    ) async -> [T] {
+        let blobs = await ErrorLog.shared.attempt("cache", readContext) {
+            try await writer.read { db in try Data.fetchAll(db, sql: sql, arguments: arguments) }
+        }
+        return (blobs ?? []).compactMap { blob in
+            ErrorLog.shared.attempt("cache", decodeContext) { try JSONDecoder().decode(type, from: blob) }
+        }
+    }
+
+    public func replaceJSON<T: Encodable>(table: String, studentId: String, items: [(id: String, value: T)]) async throws {
+        let encoder = JSONEncoder()
+        let rows = try items.map { ($0.id, try encoder.encode($0.value)) }
+        try await writer.write { db in
+            try db.execute(sql: "DELETE FROM \(table) WHERE studentId = ?", arguments: [studentId])
+            for (id, json) in rows {
+                try db.execute(
+                    sql: "INSERT INTO \(table) (studentId, id, json) VALUES (?, ?, ?) ON CONFLICT(studentId, id) DO UPDATE SET json = excluded.json",
+                    arguments: [studentId, id, json]
+                )
+            }
+        }
     }
 }
 
@@ -88,11 +113,11 @@ public final class UserDefaultsSharedStore: SharedStore {
 
     public func value<T: Codable & Sendable>(_ key: SharedKey<T>) -> T? {
         guard let data = defaults.data(forKey: key.name) else { return nil }
-        return ErrorLog.shared.attempt("cache", "解码共享缓存 \(T.self) 失败") { try JSONDecoder().decode(T.self, from: data) }
+        return ErrorLog.shared.attempt("cache", "解码共享缓存 \(T.self) 失败") { try GxuJSON.decode(T.self, from: data) }
     }
 
     public func set<T: Codable & Sendable>(_ value: T?, for key: SharedKey<T>) {
-        guard let value, let data = try? JSONEncoder().encode(value) else {
+        guard let value, let data = try? GxuJSON.encode(value) else {
             defaults.removeObject(forKey: key.name)
             return
         }

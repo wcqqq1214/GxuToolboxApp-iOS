@@ -10,7 +10,6 @@ public final class AccountCenter {
     public private(set) var unifiedUsername: String?
 
     @ObservationIgnored private var unifiedChange = UUID()
-
     @ObservationIgnored private let credentials: any CredentialStore
     @ObservationIgnored private let jw: JwSessionManager
     @ObservationIgnored public let attendance: AttendanceSession?
@@ -40,30 +39,41 @@ public final class AccountCenter {
         if unified != nil, loadedUnifiedUsername != nil { states[.unified] = .authenticated }
         if oa != nil, credentials.load(.oa) != nil { states[.oa] = .authenticated }
         self.states = states
-        attendance?.setObserver { [weak self] state in
-            Task { @MainActor in self?.applyObserved(.attendance, state) }
-        }
+        attendance?.setObserver(stateObserver(for: .attendance))
         if let oa {
-            Task { [weak self] in
-                await oa.setObserver { state in Task { @MainActor in self?.applyObserved(.oa, state) } }
-            }
+            let observeOA = stateObserver(for: .oa)
+            Task { await oa.setObserver(observeOA) }
         }
         if let unified {
-            Task { [weak self, unified] in
+            let observeUnified = stateObserver(for: .unified)
+            Task { [unified] in
                 await unified.setObserver { [weak unified] state, generation in
-                    Task { @MainActor in
-                        guard unified?.isCurrent(generation) == true else { return }
-                        self?.applyObserved(.unified, state)
-                    }
+                    guard unified?.isCurrent(generation) == true else { return }
+                    observeUnified(state)
                 }
             }
         }
-        Task { [weak self] in
-            await jw.setObserver { state in
-                Task { @MainActor in self?.applyObserved(.jw, state) }
-            }
+        let observeJW = stateObserver(for: .jw)
+        Task {
+            await jw.setObserver(observeJW)
             if needsSilentRenew { try? await jw.renew(.jw) }
         }
+    }
+
+    public init(credentials: any CredentialStore, jw: JwSessionManager, attendance: AttendanceSession? = nil, unified: UnifiedAuthSession? = nil, oa: OASession? = nil, wjxt: WjxtSession? = nil, states: [AuthSystem: AuthState], studentId: String?) {
+        self.credentials = credentials
+        self.unifiedUsername = credentials.load(.unified)?.username
+        self.jw = jw
+        self.attendance = attendance
+        self.unified = unified
+        self.oa = oa
+        self.wjxt = wjxt
+        self.states = Dictionary(uniqueKeysWithValues: AuthSystem.allCases.map { ($0, states[$0] ?? .noAccount) })
+        self.studentId = studentId
+    }
+
+    private nonisolated func stateObserver(for system: AuthSystem) -> @Sendable (AuthState) -> Void {
+        { [weak self] state in Task { @MainActor in self?.applyObserved(system, state) } }
     }
 
     public func jwWebSessionCookies(refresh: Bool = false) async throws -> [HTTPCookie] {
@@ -81,22 +91,11 @@ public final class AccountCenter {
         states[system] = state
     }
 
-    public init(credentials: any CredentialStore, jw: JwSessionManager, attendance: AttendanceSession? = nil, unified: UnifiedAuthSession? = nil, oa: OASession? = nil, wjxt: WjxtSession? = nil, states: [AuthSystem: AuthState], studentId: String?) {
-        self.credentials = credentials
-        self.unifiedUsername = credentials.load(.unified)?.username
-        self.jw = jw
-        self.attendance = attendance
-        self.unified = unified
-        self.oa = oa
-        self.wjxt = wjxt
-        self.states = Dictionary(uniqueKeysWithValues: AuthSystem.allCases.map { ($0, states[$0] ?? .noAccount) })
-        self.studentId = studentId
-    }
-
     public func login(_ system: AuthSystem, username: String, password: String) async throws {
-        if system == .unified {
+        let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch system {
+        case .unified:
             guard let unified else { throw GxuError.invalidData("统一认证未配置") }
-            let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !username.isEmpty, !password.isEmpty else { throw GxuError.invalidData("请输入统一认证账号和密码") }
             let change = UUID()
             unifiedChange = change
@@ -104,30 +103,23 @@ public final class AccountCenter {
             guard unifiedChange == change else { throw CancellationError() }
             try credentials.save(Credential(username: username, password: password), for: .unified)
             unifiedUsername = username
-            states[.unified] = .authenticated
-            return
-        }
-        if system == .oa {
+        case .oa:
             guard let oa else { throw GxuError.invalidData("OA 系统未配置") }
-            let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !username.isEmpty, !password.isEmpty else { throw GxuError.invalidData("请输入 OA 账号和密码") }
             try await oa.login(username: username, password: password)
             try credentials.save(Credential(username: username, password: password), for: .oa)
             await wjxt?.clear()
-            states[.oa] = .authenticated
-            return
-        }
-        guard system == .jw else {
+        case .jw:
+            guard !username.isEmpty, !password.isEmpty else { throw GxuError.invalidData("请输入学号和密码") }
+            try await jw.login(username: username, password: password)
+            try credentials.save(Credential(username: username, password: password), for: .jw)
+            jwSessionID = UUID()
+            studentId = username
+        default:
             throw GxuError.invalidData(system == .attendance ? "考勤系统登录需要验证码，请使用 loginAttendance" : "\(system.displayName)暂未支持")
         }
-        let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !username.isEmpty, !password.isEmpty else { throw GxuError.invalidData("请输入学号和密码") }
-        try await jw.login(username: username, password: password)
-        try credentials.save(Credential(username: username, password: password), for: .jw)
-        jwSessionID = UUID()
-        studentId = username
-        states[.jw] = .authenticated
-        onLogin?(.jw)
+        states[system] = .authenticated
+        if system == .jw { onLogin?(.jw) }
     }
 
     public func savedUsername(_ system: AuthSystem) -> String? {
@@ -151,26 +143,25 @@ public final class AccountCenter {
     }
 
     public func logout(_ system: AuthSystem) async {
-        if system == .jw {
+        credentials.delete(system)
+        states[system] = .noAccount
+        switch system {
+        case .jw:
             studentId = nil
             jwSessionID = UUID()
             await jw.logout()
-        }
-        if system == .attendance { attendance?.clear() }
-        if system == .unified {
+        case .attendance:
+            attendance?.clear()
+        case .unified:
             unifiedChange = UUID()
-            credentials.delete(.unified)
             unifiedUsername = nil
-            states[.unified] = .noAccount
             await unified?.logout()
-            return
-        }
-        credentials.delete(system)
-        if system == .oa {
+        case .oa:
             await oa?.clear()
             await wjxt?.clear()
+        case .campusNetwork:
+            break
         }
-        states[system] = .noAccount
     }
 
     public func requireAuthenticatedState(_ system: AuthSystem) async throws {

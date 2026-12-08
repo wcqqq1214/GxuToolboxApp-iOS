@@ -43,10 +43,7 @@ public final class MockBackendAPI: BackendAPI {
             return state.responses[key]
         }
         guard let result else { throw GxuError.network("MockBackendAPI 未预设 \(key)") }
-        let data = try result.get()
-        do { return try JSONDecoder().decode(type, from: data) } catch {
-            throw GxuError.decoding(String(describing: error))
-        }
+        return try GxuJSON.decode(type, from: try result.get())
     }
 }
 
@@ -64,12 +61,11 @@ public final class InMemorySharedStore: SharedStore {
     public init() {}
 
     public func value<T: Codable & Sendable>(_ key: SharedKey<T>) -> T? {
-        guard let data = storage.withLock({ $0[key.name] }) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        storage.withLock { $0[key.name] }.flatMap { try? GxuJSON.decode(T.self, from: $0) }
     }
 
     public func set<T: Codable & Sendable>(_ value: T?, for key: SharedKey<T>) {
-        let data = value.flatMap { try? JSONEncoder().encode($0) }
+        let data = value.flatMap { try? GxuJSON.encode($0) }
         storage.withLock { $0[key.name] = data }
     }
 }
@@ -92,8 +88,7 @@ public final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     public override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     public override func startLoading() {
-        let handler = request.url?.host.flatMap { host in Self.handlers.withLock { $0[host] } }
-        guard let handler else {
+        guard let handler = request.url?.host.flatMap({ host in Self.handlers.withLock { $0[host] } }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
