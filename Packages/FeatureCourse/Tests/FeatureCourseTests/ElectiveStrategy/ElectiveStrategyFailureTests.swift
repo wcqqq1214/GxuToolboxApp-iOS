@@ -7,46 +7,41 @@ import Testing
 @testable import FeatureCourse
 
 @MainActor @Suite struct ElectiveStrategyFailureTests {
-    @Test func displaysAvailableDataWhenOnlyOneUpstreamFailsAndSurfacesErrorOnlyWhenBothEmpty() async throws {
-        let selectedURL = try #require(Bundle.module.url(forResource: "selected-courses", withExtension: "json", subdirectory: "Fixtures"))
-        let singlePageScoreJSON = """
-        {"code":200,"message":"success","data":{"totalCount":1,"totalPage":1,"currentPage":1,"items":[{"id":"SCORE1","year":2025,"term":1,"courseName":"创新创业基础","credit":2.0,"score":85,"teacherName":"教师1","uploadAt":"2026-01-10 10:00:00"}]}}
-        """
+    @Test func preservesProgressWhenScoreFetchFailsAndRetainsCacheOnRefreshFailure() async throws {
+        let progressURL = try #require(Bundle.module.url(forResource: "elective-progress", withExtension: "json", subdirectory: "Fixtures"))
+        let progressData = try Data(contentsOf: progressURL)
+        struct Envelope: Decodable { var data: ElectiveProgress }
+        let studentId = try JSONDecoder().decode(Envelope.self, from: progressData).data.studentId
 
         let mock = MockBackendAPI()
-        mock.stub("GET /jw/selected-courses", json: try Data(contentsOf: selectedURL))
+        mock.stub("GET /jw/elective-progress", json: progressData)
         mock.stub("GET /jw/score", error: .network("offline"))
         let services = AppServices.preview(
             backend: mock,
             features: [CourseFeature.migrations, ExamRepository.migrations],
-            studentId: "2025000000"
+            studentId: studentId
         )
-        let model = ElectiveStrategyViewModel(services: services)
+        let model = ElectiveProgressModel(services: services)
         await model.load()
-        #expect(!model.courses.isEmpty)
-        #expect(model.passedScores.isEmpty)
+        #expect(model.data != nil)
+        #expect(!model.isCached)
         #expect(model.error == nil)
 
-        mock.stub("GET /jw/selected-courses", error: .network("offline"))
-        mock.stub("GET /jw/score", json: singlePageScoreJSON)
+        mock.stub("GET /jw/elective-progress", error: .network("offline"))
         await model.load()
-        #expect(!model.courses.isEmpty)
-        #expect(!model.passedScores.isEmpty)
-        #expect(model.error == nil)
-
-        mock.stub("GET /jw/score", error: .network("still offline"))
-        await model.load()
-        #expect(!model.courses.isEmpty && !model.passedScores.isEmpty)
-        #expect(model.error == nil)
+        #expect(model.data != nil)
+        #expect(model.isCached)
+        #expect(model.error != nil)
 
         let emptyServices = AppServices.preview(
             backend: mock,
             features: [CourseFeature.migrations, ExamRepository.migrations],
-            studentId: "2025000001"
+            studentId: studentId + "_empty"
         )
-        let emptyModel = ElectiveStrategyViewModel(services: emptyServices)
+        let emptyModel = ElectiveProgressModel(services: emptyServices)
         await emptyModel.load()
-        #expect(emptyModel.courses.isEmpty && emptyModel.passedScores.isEmpty)
-        #expect(emptyModel.error == .network("offline"))
+        #expect(emptyModel.data == nil)
+        #expect(!emptyModel.isCached)
+        #expect(emptyModel.error != nil)
     }
 }

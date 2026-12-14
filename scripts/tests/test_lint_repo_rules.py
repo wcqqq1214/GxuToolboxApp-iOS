@@ -23,7 +23,18 @@ class RepoRulesLintTests(unittest.TestCase):
             encoding="utf-8",
         )
         (pkg / "Sources/Demo/CleanView.swift").write_text(
-            'import SwiftUI\nstruct CleanView: View {\n    let literal = ".glassEffect(.regular) ObservableObject UIScreen.main"\n    var body: some View { Text(literal).foregroundStyle(.primary) }\n}\n',
+            'import SwiftUI\n'
+            'struct CleanView: View {\n'
+            '    @Namespace private var ns\n'
+            '    let literal = ".glassEffect(.regular) ObservableObject UIScreen.main"\n'
+            '    var body: some View {\n'
+            '        VStack {\n'
+            '            Text(literal).foregroundStyle(.primary)\n'
+            '            GlassGroup { GlassButton("One", systemImage: "star") {} }\n'
+            '            GlassGroup { HStack { GlassButton("A", systemImage: "star") {}.gxuGlassID("a", in: ns); GlassButton("B", systemImage: "heart") {}.gxuGlassID("b", in: ns) } }\n'
+            '        }\n'
+            '    }\n'
+            '}\n',
             encoding="utf-8",
         )
         (pkg / "Tests/DemoTests/DemoTests.swift").write_text(
@@ -68,6 +79,7 @@ class RepoRulesLintTests(unittest.TestCase):
                 "                .glassEffect(.regular, in: Capsule())\n"
                 "                .toolbarBackground(.hidden)\n"
                 "                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16))\n"
+                "            GlassGroup { HStack { GlassButton(\"A\", systemImage: \"star\") {}; GlassButton(\"B\", systemImage: \"heart\") {} } }\n"
                 "        }\n"
                 "        .onAppear { print(UIScreen.main.bounds) }\n"
                 "    }\n"
@@ -86,7 +98,8 @@ class RepoRulesLintTests(unittest.TestCase):
             self.assertIn("BadView.swift:12: [glass-encapsulation]", err)
             self.assertIn("BadView.swift:13: [no-toolbar-background]", err)
             self.assertIn("BadView.swift:14: [list-row-insets]", err)
-            self.assertIn("BadView.swift:16: [no-bare-print]", err)
+            self.assertIn("BadView.swift:15: [glass-group-id]", err)
+            self.assertIn("BadView.swift:17: [no-bare-print]", err)
             self.assertIn(".secrets/account.env: secret files must never be committed", err)
             self.assertIn("Packages/Demo/Package.swift:1: must start with swift-tools-version 6.x", err)
             self.assertIn("Packages/Demo/Package.swift: must declare .iOS(.v18) platform baseline", err)

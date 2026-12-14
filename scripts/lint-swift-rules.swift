@@ -92,6 +92,31 @@ final class RuleVisitor: SyntaxVisitor {
                 record(member.declName, rule: "list-row-insets", message: "avoid zero horizontal listRowInsets; use section headers for edge alignment")
             }
         }
+        if !isGlassFile, node.calledExpression.trimmedDescription == "GlassGroup" {
+            let counter = GlassGroupCounter()
+            counter.walk(node)
+            if counter.glassButtons >= 2 && counter.glassIDs < counter.glassButtons {
+                record(node.calledExpression, rule: "glass-group-id", message: "multi-button GlassGroup requires .gxuGlassID(_:in:) on each GlassButton for morphing")
+            }
+        }
+        return .visitChildren
+    }
+}
+
+final class GlassGroupCounter: SyntaxVisitor {
+    var glassButtons = 0
+    var glassIDs = 0
+
+    init() { super.init(viewMode: .sourceAccurate) }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if node.calledExpression.trimmedDescription == "GlassButton" {
+            glassButtons += 1
+        }
+        if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
+           member.declName.baseName.text == "gxuGlassID" {
+            glassIDs += 1
+        }
         return .visitChildren
     }
 }

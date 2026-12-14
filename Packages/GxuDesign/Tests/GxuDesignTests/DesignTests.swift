@@ -39,9 +39,11 @@ struct ThemeTests {
     }
 
     @Test func glassButtonOverloadsCompileAndPreserveBody() {
-        let titled = GlassButton("本周", systemImage: "arrow.uturn.backward", prominent: true) {}
+        let titled = GlassButton("本周", systemImage: "arrow.uturn.backward", prominent: true, isSelected: true) {}
         let iconOnly = GlassButton(systemImage: "chevron.left", accessibilityLabel: "上一周") {}
+        let toggle = GxuIconToggleButton(systemImage: "star", selectedSystemImage: "star.fill", isSelected: true, accessibilityLabel: "收藏") {}
         _ = titled.body
         _ = iconOnly.body
+        _ = toggle.body
     }
 }

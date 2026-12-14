@@ -116,6 +116,37 @@ public struct GxuStaleBanner: View {
     }
 }
 
+public struct GxuIconToggleButton: View {
+    private let systemImage: String
+    private let selectedSystemImage: String
+    private let isSelected: Bool
+    private let accessibilityLabel: LocalizedStringKey
+    private let action: () -> Void
+
+    public init(
+        systemImage: String, selectedSystemImage: String? = nil, isSelected: Bool,
+        accessibilityLabel: LocalizedStringKey, action: @escaping () -> Void
+    ) {
+        self.systemImage = systemImage
+        self.selectedSystemImage = selectedSystemImage ?? systemImage
+        self.isSelected = isSelected
+        self.accessibilityLabel = accessibilityLabel
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: isSelected ? selectedSystemImage : systemImage)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 public extension View {
     func gxuSectionHeader(leadingInset: CGFloat = GxuDesign.Layout.cardInset) -> some View {
         font(.footnote.weight(.semibold))

@@ -127,28 +127,31 @@ public struct GlassButton: View {
     private let systemImage: String
     private let accessibilityLabel: LocalizedStringKey
     private let prominent: Bool
+    private let isSelected: Bool
     private let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     public init(
         _ title: LocalizedStringKey, systemImage: String, accessibilityLabel: LocalizedStringKey? = nil,
-        prominent: Bool = false, action: @escaping () -> Void
+        prominent: Bool = false, isSelected: Bool = false, action: @escaping () -> Void
     ) {
         self.title = title
         self.systemImage = systemImage
         self.accessibilityLabel = accessibilityLabel ?? title
         self.prominent = prominent
+        self.isSelected = isSelected
         self.action = action
     }
 
     public init(
         systemImage: String, accessibilityLabel: LocalizedStringKey,
-        prominent: Bool = false, action: @escaping () -> Void
+        prominent: Bool = false, isSelected: Bool = false, action: @escaping () -> Void
     ) {
         self.title = nil
         self.systemImage = systemImage
         self.accessibilityLabel = accessibilityLabel
         self.prominent = prominent
+        self.isSelected = isSelected
         self.action = action
     }
 
@@ -171,5 +174,6 @@ public struct GlassButton: View {
         .gxuGlass(tint: prominent ? .accentColor : nil, interactive: true)
         .opacity(isEnabled ? 1 : 0.4)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
